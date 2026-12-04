@@ -1,0 +1,54 @@
+package stoutouwai.api
+
+import cats.effect.*
+import org.http4s.*
+import org.http4s.headers.`Content-Type`
+import stoutouwai.shared.*
+
+/**
+ * シークレットの読み書き（人と金庫のアクセストークンの両方）.
+ * パスはスラッシュを含む（/api/vaults/{金庫}/secrets/prod/APP_SECRET）ので、残りのパスをまとめて受け取る.
+ */
+final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends RouteSupport {
+
+  val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
+    case req @ GET -> Root / "api" / "vaults" / name / "secrets" => getSecrets(req, name)
+    case req @ GET -> "api" /: "vaults" /: name /: "secrets" /: rest => getSecret(req, name, path(rest))
+    case req @ PUT -> "api" /: "vaults" /: name /: "secrets" /: rest => putSecret(req, name, path(rest))
+    case req @ DELETE -> "api" /: "vaults" /: name /: "secrets" /: rest => deleteSecret(req, name, path(rest))
+    case req @ GET -> "api" /: "vaults" /: name /: "versions" /: rest => getVersions(req, name, path(rest))
+    case req @ POST -> "api" /: "vaults" /: name /: "restore" /: rest => postRestore(req, name, path(rest))
+    case req @ GET -> Root / "api" / "vaults" / name / "env" => getEnv(req, name)
+  }
+
+  private def path(rest: Path): String = rest.segments.map(_.decoded()).mkString("/")
+
+  private def getSecrets(req: Request[IO], name: String): IO[Response[IO]] =
+    callerOf(req)(c => okJson(svc.secrets(name, c, param(req, "prefix").getOrElse(""))))
+
+  private def getSecret(req: Request[IO], name: String, p: String): IO[Response[IO]] =
+    callerOf(req)(c => okJson(svc.read(name, c, p, param(req, "version").flatMap(_.toIntOption))))
+
+  private def putSecret(req: Request[IO], name: String, p: String): IO[Response[IO]] =
+    callerOf(req)(c => body[PutSecretReq](req)(r => okJson(svc.put(name, c, p, r))))
+
+  private def deleteSecret(req: Request[IO], name: String, p: String): IO[Response[IO]] =
+    callerOf(req)(c => respond(svc.remove(name, c, p))(_ => NoContent()))
+
+  private def getVersions(req: Request[IO], name: String, p: String): IO[Response[IO]] =
+    callerOf(req)(c => okJson(svc.versions(name, c, p)))
+
+  private def postRestore(req: Request[IO], name: String, p: String): IO[Response[IO]] =
+    callerOf(req)(c => body[RestoreReq](req)(r => okJson(svc.restore(name, c, p, r.version))))
+
+  private def getEnv(req: Request[IO], name: String): IO[Response[IO]] =
+    callerOf(req)(c =>
+      respond(svc.env(name, c, param(req, "prefix").getOrElse(""), param(req, "format").getOrElse("dotenv"))) {
+        (ct, text) =>
+          val t = if ct.startsWith("application/json") then `Content-Type`(MediaType.application.json)
+          else `Content-Type`(MediaType.text.plain, Charset.`UTF-8`)
+          // 本文はそのままの文字列で返す（JSON の文字列として引用しない）
+          IO.pure(Response[IO](Status.Ok).withEntity(text)(using EntityEncoder.stringEncoder).withContentType(t))
+      }
+    )
+}

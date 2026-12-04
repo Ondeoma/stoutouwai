@@ -1,0 +1,328 @@
+package stoutouwai.api
+
+import cats.effect.*
+import cats.syntax.all.*
+import io.circe.Json
+import io.circe.syntax.*
+import org.http4s.*
+import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.headers.Authorization
+import sbirds.auth.Crypto
+import stoutouwai.auth.ApiKeys
+import stoutouwai.core.{Keyring, User}
+import stoutouwai.db.*
+
+import java.util.UUID
+
+/** REST API を、ルートを通して確かめる（DB が要る）。 */
+class ApiSpec extends DbSuite {
+
+  private val cfg = ApiConfig(Set.empty, cookieSecure = false, "https://stoutouwai.example.com")
+
+  private final case class Env(app: HttpApp[IO], users: UserStore, activity: ActivityStore, sess: SessionAuth)
+
+  private def env(xa: doobie.Transactor[IO], keys: Keyring = new Keyring(Keyring.DevKey, Nil)): Env = {
+    val users = new UserStore(xa); val vaults = new VaultStore(xa); val activity = new ActivityStore(xa)
+    val sess = new SessionAuth(users, vaults, cfg)
+    val svc = new VaultService(vaults, activity, keys)
+    val rest = new UserRoutes(users, activity, sess).routes <+> new VaultRoutes(svc, sess).routes <+>
+      new SecretRoutes(svc, sess).routes
+    Env(Guards(rest, cfg).orNotFound, users, activity, sess)
+  }
+
+  private def key(e: Env, u: User, scopes: List[String] = List("read", "write", "admin")): IO[String] = {
+    val (k, prefix) = ApiKeys.generate()
+    e.users.createKey(u.id, "test", prefix, Crypto.sha256(k), scopes, None).as(k)
+  }
+
+  /** 呼び出して、状態と本文（JSON として読めなければ文字列）を返す. */
+  private def call(e: Env, method: Method, path: String, key: String, body: Option[Json] = None): IO[(Status, Json)] = {
+    val r0 = Request[IO](method, Uri.unsafeFromString(path))
+      .putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, key)))
+    e.app.run(body.fold(r0)(r0.withEntity(_))).flatMap(r =>
+      r.bodyText.compile.string.map(s => r.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
+    )
+  }
+
+  private def str(j: Json, f: String): String = j.hcursor.get[String](f).getOrElse(fail(s"$f がありません: ${j.noSpaces}"))
+
+  private def vaultName = s"t-${UUID.randomUUID().toString.take(8)}"
+
+  withDb("金庫を作り、シークレットを書く・読む・版を戻す・まとめて取り出す・消す") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    for {
+      u <- newUser(e.users, "持ち主")
+      k <- key(e, u)
+      created <-
+        call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson, "description" -> "説明".asJson)))
+      dup <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
+      bad <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> "Bad Name".asJson)))
+      p1 <-
+        call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/DB_PASSWORD", k, Some(Json.obj("value" -> "hunter2".asJson)))
+      p2 <-
+        call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/DB_PASSWORD", k, Some(Json.obj("value" -> "s3cret'x".asJson)))
+      gen <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/secrets/prod/APP_SECRET",
+        k,
+        Some(Json.obj("generate" -> Json.obj("length" -> 40.asJson, "charset" -> "hex".asJson)))
+      )
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/dev/ONLY_DEV", k, Some(Json.obj("value" -> "d".asJson)))
+      list <- call(e, Method.GET, s"/api/vaults/$v/secrets?prefix=prod/", k)
+      cur <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/DB_PASSWORD", k)
+      old <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/DB_PASSWORD?version=1", k)
+      vs <- call(e, Method.GET, s"/api/vaults/$v/versions/prod/DB_PASSWORD", k)
+      back <- call(e, Method.POST, s"/api/vaults/$v/restore/prod/DB_PASSWORD", k, Some(Json.obj("version" -> 1.asJson)))
+      afterBack <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/DB_PASSWORD", k)
+      dotenv <- call(e, Method.GET, s"/api/vaults/$v/env?prefix=prod/", k)
+      json <- call(e, Method.GET, s"/api/vaults/$v/env?prefix=prod/&format=json", k)
+      desc <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/secrets/prod/APP_SECRET",
+        k,
+        Some(Json.obj("description" -> "署名の鍵".asJson))
+      )
+      noValue <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/NEW", k, Some(Json.obj("description" -> "x".asJson)))
+      del <- call(e, Method.DELETE, s"/api/vaults/$v/secrets/dev/ONLY_DEV", k)
+      gone <- call(e, Method.GET, s"/api/vaults/$v/secrets/dev/ONLY_DEV", k)
+      audit <- call(e, Method.GET, s"/api/vaults/$v/audit", k)
+      vaults <- call(e, Method.GET, "/api/vaults", k)
+    } yield {
+      assertEquals(created._1, Status.Created)
+      assertEquals((str(created._2, "role"), str(created._2, "description")), ("admin", "説明"))
+      assertEquals(dup._1, Status.Conflict)
+      assertEquals(bad._1, Status.BadRequest)
+      assertEquals((p1._1, p2._1, gen._1), (Status.Ok, Status.Ok, Status.Ok))
+      assertEquals(p2._2.hcursor.get[Int]("version"), Right(2))
+      // 一覧に値は入らない
+      assertEquals(list._2.asArray.get.map(j => str(j, "path")).toList, List("prod/APP_SECRET", "prod/DB_PASSWORD"))
+      assert(!list._2.noSpaces.contains("hunter2"))
+      assertEquals(str(cur._2, "value"), "s3cret'x")
+      assertEquals(str(old._2, "value"), "hunter2")
+      assertEquals(vs._2.asArray.get.map(_.hcursor.get[Int]("version").toOption.get).toList, List(2, 1))
+      assertEquals(back._2.hcursor.get[Int]("version"), Right(3))
+      assertEquals(str(afterBack._2, "value"), "hunter2")
+      val generated = json._2.hcursor.get[String]("APP_SECRET").toOption.get
+      assert(generated.length == 40 && generated.forall("0123456789abcdef".contains(_)), generated)
+      assertEquals(json._2.hcursor.get[String]("DB_PASSWORD"), Right("hunter2"))
+      assertEquals(dotenv._2.asString.get, s"APP_SECRET='$generated'\nDB_PASSWORD='hunter2'\n")
+      assertEquals((desc._1, str(desc._2, "description")), (Status.Ok, "署名の鍵"))
+      assertEquals(noValue._1, Status.BadRequest)
+      assertEquals((del._1, gone._1), (Status.NoContent, Status.NotFound))
+      // 監査ログには取り出したことを残すが、値は残さない
+      val actions = audit._2.asArray.get.map(j => str(j, "action")).toList
+      assert(
+        actions.contains("secret.read") && actions.contains("secret.export") && actions.contains("vault.create"),
+        actions
+      )
+      assert(!audit._2.noSpaces.contains("hunter2") && !audit._2.noSpaces.contains(generated))
+      assertEquals(
+        vaults._2.asArray.get.filter(j => str(j, "name") == v).map(_.hcursor.get[Int]("secrets")).toList,
+        List(Right(2))
+      )
+    }
+  }
+
+  withDb("権限: メンバーでなければ金庫は見えない。読み取り・書き込み・管理の役割と、APIキーのスコープ") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    for {
+      a <- newUser(e.users, "管理する人")
+      b <- newUser(e.users, "あとから入る人")
+      ka <- key(e, a)
+      kb <- key(e, b)
+      kbRead <- key(e, b, List("read"))
+      _ <- call(e, Method.POST, "/api/vaults", ka, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/KEY", ka, Some(Json.obj("value" -> "v".asJson)))
+      hidden <- call(e, Method.GET, s"/api/vaults/$v/secrets/KEY", kb)
+      listB0 <- call(e, Method.GET, "/api/vaults", kb)
+      lastAdmin <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/members",
+        ka,
+        Some(Json.obj("members" -> Json.arr(Json.obj("group" -> "devs".asJson, "role" -> "admin".asJson))))
+      )
+      setRead <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/members",
+        ka,
+        Some(Json.obj("members" -> Json.arr(
+          Json.obj("userId" -> a.id.asJson, "role" -> "admin".asJson),
+          Json.obj("userId" -> b.id.asJson, "role" -> "read".asJson)
+        )))
+      )
+      readOk <- call(e, Method.GET, s"/api/vaults/$v/secrets/KEY", kb)
+      writeNg <- call(e, Method.PUT, s"/api/vaults/$v/secrets/KEY", kb, Some(Json.obj("value" -> "x".asJson)))
+      tokensNg <- call(e, Method.GET, s"/api/vaults/$v/tokens", kb)
+      _ <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/members",
+        ka,
+        Some(Json.obj("members" -> Json.arr(
+          Json.obj("userId" -> a.id.asJson, "role" -> "admin".asJson),
+          Json.obj("userId" -> b.id.asJson, "role" -> "write".asJson)
+        )))
+      )
+      writeOk <- call(e, Method.PUT, s"/api/vaults/$v/secrets/KEY", kb, Some(Json.obj("value" -> "x".asJson)))
+      scopeNg <- call(e, Method.PUT, s"/api/vaults/$v/secrets/KEY", kbRead, Some(Json.obj("value" -> "y".asJson)))
+      delNoConfirm <- call(e, Method.DELETE, s"/api/vaults/$v", ka)
+      delOk <- call(e, Method.DELETE, s"/api/vaults/$v?confirm=$v", ka)
+      afterDel <- call(e, Method.GET, s"/api/vaults/$v/secrets/KEY", ka)
+    } yield {
+      assertEquals(hidden._1, Status.NotFound)
+      assert(!listB0._2.noSpaces.contains(v))
+      assertEquals(lastAdmin._1, Status.BadRequest)
+      assertEquals(setRead._1, Status.Ok)
+      assertEquals((readOk._1, str(readOk._2, "value")), (Status.Ok, "v"))
+      assertEquals(writeNg._1, Status.Forbidden)
+      assertEquals(tokensNg._1, Status.Forbidden)
+      assertEquals(writeOk._1, Status.Ok)
+      assertEquals(scopeNg._1, Status.Forbidden)
+      assertEquals((delNoConfirm._1, delOk._1, afterDel._1), (Status.BadRequest, Status.NoContent, Status.NotFound))
+    }
+  }
+
+  withDb("アクセストークン: 接頭辞の下だけ・読み取りだけ・ほかの金庫は見えない・失効したら使えない") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    val other = vaultName
+    for {
+      u <- newUser(e.users, "トークンを作る人")
+      k <- key(e, u)
+      _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> other.asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", k, Some(Json.obj("value" -> "pa".asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/dev/A", k, Some(Json.obj("value" -> "da".asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$other/secrets/prod/A", k, Some(Json.obj("value" -> "oa".asJson)))
+      badPrefix <- call(
+        e,
+        Method.POST,
+        s"/api/vaults/$v/tokens",
+        k,
+        Some(Json.obj("name" -> "x".asJson, "pathPrefix" -> "prod".asJson, "canWrite" -> false.asJson))
+      )
+      made <- call(
+        e,
+        Method.POST,
+        s"/api/vaults/$v/tokens",
+        k,
+        Some(Json.obj("name" -> "ci".asJson, "pathPrefix" -> "prod/".asJson, "canWrite" -> false.asJson))
+      )
+      t = str(made._2, "token")
+      tid = made._2.hcursor.downField("info").get[String]("id").toOption.get
+      read <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", t)
+      devNg <- call(e, Method.GET, s"/api/vaults/$v/secrets/dev/A", t)
+      list <- call(e, Method.GET, s"/api/vaults/$v/secrets", t)
+      envOk <- call(e, Method.GET, s"/api/vaults/$v/env?prefix=prod/&format=shell", t)
+      envNg <- call(e, Method.GET, s"/api/vaults/$v/env", t)
+      writeNg <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", t, Some(Json.obj("value" -> "x".asJson)))
+      otherNg <- call(e, Method.GET, s"/api/vaults/$other/secrets/prod/A", t)
+      membersNg <- call(e, Method.GET, s"/api/vaults/$v/members", t)
+      tokens <- call(e, Method.GET, s"/api/vaults/$v/tokens", k)
+      _ <- call(e, Method.DELETE, s"/api/vaults/$v/tokens/$tid", k)
+      revoked <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", t)
+      audit <- call(e, Method.GET, s"/api/vaults/$v/audit", k)
+    } yield {
+      assertEquals(badPrefix._1, Status.BadRequest)
+      assertEquals(made._1, Status.Created)
+      assert(t.startsWith("stoutouwai_vt_"))
+      assertEquals(str(read._2, "value"), "pa")
+      assertEquals(devNg._1, Status.Forbidden)
+      assertEquals(list._2.asArray.get.map(j => str(j, "path")).toList, List("prod/A"))
+      assertEquals(envOk._2.asString, Some("export A='pa'\n"))
+      assertEquals(envNg._1, Status.Forbidden)
+      assertEquals(writeNg._1, Status.Forbidden)
+      assertEquals(otherNg._1, Status.NotFound)
+      assertEquals(membersNg._1, Status.Unauthorized)
+      assert(!tokens._2.noSpaces.contains(t), "一覧にトークンの値は出さない")
+      assertEquals(revoked._1, Status.Unauthorized)
+      assert(audit._2.asArray.get.exists(j => str(j, "via") == "token" && str(j, "action") == "secret.read"))
+    }
+  }
+
+  withDb("親鍵の入れ替え: 前の親鍵で作った金庫の値を、新しい親鍵で読め、鍵は暗号化し直される") { xa =>
+    val old = new Keyring(Array.fill(32)(3.toByte), Nil)
+    val next = new Keyring(Array.fill(32)(4.toByte), List(Array.fill(32)(3.toByte)))
+    val v = vaultName
+    for {
+      e1 <- IO.pure(env(xa, old))
+      u <- newUser(e1.users, "鍵を替える人")
+      k <- key(e1, u)
+      _ <- call(e1, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(e1, Method.PUT, s"/api/vaults/$v/secrets/A", k, Some(Json.obj("value" -> "before".asJson)))
+      e2 = env(xa, next)
+      readBefore <- call(e2, Method.GET, s"/api/vaults/$v/secrets/A", k)
+      _ <- new VaultService(new VaultStore(xa), e2.activity, next).rewrapAll
+      vault <- new VaultStore(xa).findVault(v)
+      onlyNew <- call(env(xa, new Keyring(Array.fill(32)(4.toByte), Nil)), Method.GET, s"/api/vaults/$v/secrets/A", k)
+      onlyOld <- call(env(xa, old), Method.GET, s"/api/vaults/$v/secrets/A", k)
+    } yield {
+      assertEquals(str(readBefore._2, "value"), "before")
+      assertEquals(vault.map(_.kekId), Some(next.currentId))
+      assertEquals(str(onlyNew._2, "value"), "before")
+      assertEquals(onlyOld._1, Status.InternalServerError)
+    }
+  }
+
+  withDb("APIキーの発行: 名前は100文字まで、有効期限は3650日まで（大きすぎる日数で落ちない）") { xa =>
+    val e = env(xa)
+    for {
+      u <- newUser(e.users, "鍵の人")
+      ck <- e.sess.issue(u)
+      post = (body: Json) =>
+        e.app.run(Request[IO](Method.POST, Uri.unsafeFromString("/api/me/api-keys"))
+          .addCookie(cfg.cookieName, ck.content).putHeaders("Origin" -> cfg.publicUrl).withEntity(body)).map(_.status)
+      long <- post(Json.obj("name" -> ("あ" * 101).asJson, "scopes" -> List("read").asJson))
+      huge <- post(Json.obj(
+        "name" -> "長すぎる期限".asJson,
+        "scopes" -> List("read").asJson,
+        "expiresInDays" -> Int.MaxValue.asJson
+      ))
+      good <- post(Json.obj("name" -> "ふつう".asJson, "scopes" -> List("read").asJson, "expiresInDays" -> 365.asJson))
+      // admin スコープはだれでも付けられる（金庫の管理に使う）. システム管理者の API は、システム管理者でなければ使えない
+      adminScope <- post(Json.obj("name" -> "金庫の管理".asJson, "scopes" -> List("read", "admin").asJson))
+      k <- key(e, u)
+      sys <- call(e, Method.GET, "/api/admin/users", k)
+    } yield {
+      assertEquals(
+        List(long, huge, good, adminScope),
+        List(Status.BadRequest, Status.BadRequest, Status.Created, Status.Created)
+      )
+      assertEquals(sys._1, Status.Forbidden)
+    }
+  }
+
+  withDb("読めない本文の応答に値を出さない. 同じパスへの同時の作成は、版を1つずつ進める") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    for {
+      u <- newUser(e.users, "持ち主")
+      k <- key(e, u)
+      _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
+      bad <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/secrets/X",
+        k,
+        Some(Json.obj("value" -> "TOP-SECRET-VALUE".asJson, "description" -> 1.asJson))
+      )
+      puts <- (1 to 6).toList.parTraverse(i =>
+        call(e, Method.PUT, s"/api/vaults/$v/secrets/RACE", k, Some(Json.obj("value" -> s"v$i".asJson)))
+      )
+      list <- call(e, Method.GET, s"/api/vaults/$v/versions/RACE", k)
+    } yield {
+      assertEquals(bad._1, Status.BadRequest)
+      assert(!bad._2.noSpaces.contains("TOP-SECRET"), bad._2.noSpaces)
+      assert(bad._2.noSpaces.contains("description"), bad._2.noSpaces)
+      assert(puts.forall(_._1 == Status.Ok), puts.map(_._1).toString)
+      assertEquals(puts.flatMap(_._2.hcursor.get[Int]("version").toOption).sorted, (1 to 6).toList)
+      assertEquals(list._2.asArray.map(_.size), Some(6))
+    }
+  }
+}

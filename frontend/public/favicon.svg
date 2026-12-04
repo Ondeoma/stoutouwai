@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="stoutouwai">
+  <!-- 隠し場所（宝箱）に鍵をしまうトゥトゥワイ（tōtōwai. ニュージーランドの鳥. 灰色の体とクリーム色の胸、額の白い点が目印）. 台紙・芽・丸い頭・目は兄弟（skea・skawau・skuaka・skaka・stui・smohua）と同じ形 -->
+  <rect width="160" height="160" rx="36" fill="#FFF4D6"/>
+  <path d="M80 31q-12-13-4-27q14 7 4 27z" fill="#2E7D6B"/><path d="M80 31q13-10 21-4q-8 12-21 4z" fill="#3FA68C"/>
+  <circle cx="80" cy="80" r="50" fill="#56616C"/>
+  <path d="M36 66q6-34 44-36q38 2 44 36q-18-16-44-16q-26 0-44 16z" fill="#3A434D"/>
+  <path d="M36 90q44-20 88 0v24H36z" fill="#F3EAD7"/>
+  <circle cx="80" cy="50" r="3.2" fill="#fff"/>
+  <circle cx="66" cy="62" r="5" fill="#13202E"/><circle cx="67.5" cy="60.5" r="1.6" fill="#fff"/><circle cx="94" cy="62" r="5" fill="#13202E"/><circle cx="95.5" cy="60.5" r="1.6" fill="#fff"/>
+  <ellipse cx="55" cy="76" rx="7" ry="4" fill="#F4A3A3"/><ellipse cx="105" cy="76" rx="7" ry="4" fill="#F4A3A3"/>
+  <path d="M74 68h12l-6 10z" fill="#2A2F38"/>
+  <rect x="38" y="104" width="84" height="48" rx="7" fill="#A86B3C" stroke="#D9CBB0" stroke-width="1.5"/>
+  <path d="M34 104q46-16 92 0v10H34z" fill="#8A552C"/>
+  <path d="M38 128h84" stroke="#8A552C" stroke-width="2"/>
+  <rect x="73" y="108" width="14" height="14" rx="3" fill="#F2B824"/><circle cx="80" cy="114" r="2.5" fill="#13202E"/>
+  <g transform="rotate(-20 100 82)"><circle cx="100" cy="82" r="6" fill="none" stroke="#F2B824" stroke-width="3.5"/><path d="M106 82h18M118 82v6M123 82v5" stroke="#F2B824" stroke-width="3.5" stroke-linecap="round"/></g>
+  <ellipse cx="40" cy="104" rx="9" ry="6" fill="#56616C"/><ellipse cx="120" cy="104" rx="9" ry="6" fill="#56616C"/>
+</svg>
