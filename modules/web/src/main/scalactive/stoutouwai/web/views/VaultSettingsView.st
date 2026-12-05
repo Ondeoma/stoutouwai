@@ -166,7 +166,7 @@ def onceRows(s: State, props: Props) = s.created.mapC(_.fold(List.empty[(String,
   )
 })
 def onceNote(props: Props): String =
-  s"形式は format=dotenv・shell（export 付き）・json。1つだけなら GET /api/vaults/${props.name}/secrets/<パス>。トークンは、サーバーの環境変数や CI のシークレットに入れてください。"
+  s"形式は format=dotenv・systemd（EnvironmentFile 用）・shell（export 付き）・json。1つだけなら GET /api/vaults/${props.name}/secrets/<パス>。トークンは、サーバーの環境変数や CI のシークレットに入れてください。"
 
 def scope(t: VaultTokenDto): String = if (t.pathPrefix.isEmpty) "すべてのパス" else t.pathPrefix
 def access(t: VaultTokenDto): String = if (t.canWrite) "読み書き" else "読み取り"
@@ -214,7 +214,7 @@ def deleteVault(s: State, props: Props): Unit =
         <table class="list">
           <tbody>
             <tr v-for="r in sorted(s)" :key="r.key">
-              <td><Avatar v-if="r.user.isDefined" :user="r.user.map(Fmt.person)" :size="22" /> {{ r.label }} <span v-if="isMe(r)" class="badge">あなた</span></td>
+              <td><Avatar v-if="r.user.isDefined" :user="r.user.map(Fmt.person)" :size="22" /> {{ r.label }} <span v-if="isMe(r)" class="badge">あなた</span><span v-if="r.user.exists(_.bot)" class="badge" title="サーバー・スクリプト用の利用者">サービス</span></td>
               <td class="nowrap">
                 <select v-if="isAdmin(s)" @change="setRole(s, r, Dom.value(event))" :title="roleHelp(r.role)" :aria-label='s"${r.label} の役割"'><option v-for="o in roles" :value="o._1" :selected="o._1 == r.role">{{ o._2 }}</option></select>
                 <span v-else class="badge" :title="roleHelp(r.role)">{{ VaultRole.label(r.role) }}</span>

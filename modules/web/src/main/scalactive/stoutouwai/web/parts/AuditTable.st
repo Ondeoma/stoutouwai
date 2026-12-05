@@ -14,7 +14,7 @@ def kindOf(a: AuditDto): String = a.action.takeWhile(_ != '.')
 
 def kinds(props: Props): List[(String, String)] =
   List("" -> "すべての操作", "secret" -> "シークレット", "vault" -> "金庫・メンバー", "token" -> "アクセストークン", "auth" -> "ログイン",
-    "api_key" -> "APIキー", "user" -> "ユーザー").filter((k, _) => k.isEmpty || props.rows.exists(kindOf(_) == k))
+    "api_key" -> "APIキー", "user" -> "ユーザー", "service_account" -> "サービスアカウント").filter((k, _) => k.isEmpty || props.rows.exists(kindOf(_) == k))
 
 def shown(s: State, props: Props) = s.kind.mapC(k => props.rows.filter(a => k.isEmpty || kindOf(a) == k))
 
@@ -34,6 +34,7 @@ def detail(a: AuditDto): String = a.detail.asObject.fold("") { o =>
       case "pathPrefix" => if (str.isEmpty) "範囲 すべて" else s"範囲 $str"
       case "canWrite" => if (v.asBoolean.contains(true)) "読み書き" else "読み取り"
       case "scopes" => s"スコープ ${v.asArray.fold(str)(_.flatMap(_.asString).mkString("・"))}"
+      case "account" => s"サービスアカウント「$str」"
       case "members" => s"メンバー ${v.asArray.fold(0)(_.size)} 件"
       case _ => s"$k: ${str.take(80)}"
     }

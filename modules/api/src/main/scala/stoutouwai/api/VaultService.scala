@@ -260,7 +260,7 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
   /** 接頭辞の下をまとめて取り出す. 戻り値は (Content-Type, 本文). */
   def env(name: String, c: Caller, prefix: String, format: String): Res[(String, String)] = (for {
     _ <- check(Rules.pathPrefix(prefix), ErrorCode.PrefixInvalid)
-    _ <- check(List("dotenv", "shell", "json").contains(format), ErrorCode.EnvFormatInvalid)
+    _ <- check(List("dotenv", "systemd", "shell", "json").contains(format), ErrorCode.EnvFormatInvalid)
     _ <- c match {
       case Caller.Token(t) => check(prefix.startsWith(t.pathPrefix), ErrorCode.TokenPathDenied)
       case _ => EitherT.rightT[IO, AppError](())
@@ -274,6 +274,7 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
   } yield format match {
     case "json" => "application/json" -> Json.obj(entries.map((k, x) => k -> x.asJson)*).noSpaces
     case "shell" => "text/plain; charset=utf-8" -> Secrets.shell(entries)
+    case "systemd" => "text/plain; charset=utf-8" -> Secrets.systemd(entries)
     case _ => "text/plain; charset=utf-8" -> Secrets.dotenv(entries)
   }).value
 

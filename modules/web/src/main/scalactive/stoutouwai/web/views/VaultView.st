@@ -234,7 +234,7 @@ def curlEnv(props: Props) = s"curl -fsS -H \"Authorization: Bearer $$TOKEN\" \"$
           <li v-if="canAdmin(s)"><RouterLink :to="Paths.vaultSettings(props.name)">設定</RouterLink>の「アクセストークン」で、使う場所ごとにトークンを発行します（パスの接頭辞で範囲を絞れます）。</li>
           <li v-else>金庫の管理者に、アクセストークンを発行してもらいます（パスの接頭辞で範囲を絞れます）。</li>
           <li>1つだけ取り出す: <code class="copyable">{{ curlOne(props) }}</code></li>
-          <li>接頭辞の下をまとめて .env に: <code class="copyable">{{ curlEnv(props) }}</code>（<code>format</code> は <code>dotenv</code>・<code>shell</code>・<code>json</code>）</li>
+          <li>接頭辞の下をまとめて .env に: <code class="copyable">{{ curlEnv(props) }}</code>（<code>format</code> は <code>dotenv</code>・<code>systemd</code>・<code>shell</code>・<code>json</code>）</li>
         </ol>
         <p class="muted small">まとめて取り出すと、接頭辞を除いて / を _ にした名前になります（<code>prod/db/PASSWORD</code> → <code>db_PASSWORD</code>）。</p>
       </div>

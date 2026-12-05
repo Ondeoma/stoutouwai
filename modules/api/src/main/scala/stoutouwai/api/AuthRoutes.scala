@@ -76,17 +76,22 @@ final class AuthRoutes(oidc: Option[OidcClient],
     def loggedIn(req: Request[IO], res: LoginResult, back: String): IO[Response[IO]] =
       for {
         // アイコンは IdP（sruru）の picture をそのまま写す（外されていれば外す）
-        u <- users.upsert(
+        uo <- users.upsert(
           res.identity.sub,
           res.identity.name,
           res.identity.email,
           res.identity.picture,
           cfg.timezone
         )
-        r <- if u.disabled then err(ErrorCode.UserDisabled)
-        else
-          users.syncGroups(u.id, res.identity.groups) *>
-            AuthRoutes.this.loggedIn(u, "web", Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
+        r <- uo match {
+          case None => err(ErrorCode.LoginFailed) // サービスアカウントと同じ sub
+          case Some(u) if u.disabled => err(ErrorCode.UserDisabled)
+          case Some(u) =>
+            users.syncGroups(u.id, res.identity.groups) *>
+              AuthRoutes.this.loggedIn(u, "web", Some(res.idToken)).flatMap(c =>
+                AuthRoutes.this.redirect(back, Some(c))
+              )
+        }
       } yield r
   }
 
@@ -106,20 +111,24 @@ final class AuthRoutes(oidc: Option[OidcClient],
       if name.isEmpty then err(ErrorCode.NameRequired)
       else if name.length > 100 then err(ErrorCode.NameTooLong)
       else
-        for {
-          u0 <- users.upsert(
-            s"dev:$name",
-            name,
-            c.get[String]("email").toOption.filter(_.contains("@")),
-            None,
-            cfg.timezone
-          )
-          _ <- users.update(u0.id, Option.when(admin)(true), None)
-          u <- users.find(u0.id).map(_.getOrElse(u0))
-          ck <- loggedIn(u, "web")
-          r <- Ok(Json.obj("redirect" -> safeReturn(c.get[String]("returnTo").toOption).asJson)).map(_.addCookie(ck))
-        } yield r
+        users.upsert(
+          s"dev:$name",
+          name,
+          c.get[String]("email").toOption.filter(_.contains("@")),
+          None,
+          cfg.timezone
+        ).flatMap(_.fold(err(ErrorCode.LoginFailed)) { u0 =>
+          devLoggedIn(u0, admin, c.get[String]("returnTo").toOption)
+        })
     }
+
+  private def devLoggedIn(u0: User, admin: Boolean, returnTo: Option[String]): IO[Response[IO]] =
+    for {
+      _ <- users.update(u0.id, Option.when(admin)(true), None)
+      u <- users.find(u0.id).map(_.getOrElse(u0))
+      ck <- loggedIn(u, "web")
+      r <- Ok(Json.obj("redirect" -> safeReturn(returnTo).asJson)).map(_.addCookie(ck))
+    } yield r
 
   private def getClientConfig(): IO[Response[IO]] =
     Ok(ClientConfigDto(cfg.devLogin && oidc.isEmpty, cfg.version))

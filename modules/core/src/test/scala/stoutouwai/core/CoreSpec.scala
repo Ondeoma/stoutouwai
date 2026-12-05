@@ -70,6 +70,8 @@ class CoreSpec extends FunSuite {
     assertEquals(Secrets.dotenv(es.toOption.get), "APP_SECRET='x\ny'\ndb_PASSWORD=\"a'b\"\n")
     // ' と " の両方を含むときは、シェルの書き方にする
     assertEquals(Secrets.dotenv(List("A" -> "a'\"b")), "A='a'\\''\"b'\n")
+    // systemd: どの値もダブルクォートで、\ " ` $ を \ で逃がす
+    assertEquals(Secrets.systemd(List("A" -> "a'\"b$c`d\\e\nf")), "A=\"a'\\\"b\\$c\\`d\\\\e\nf\"\n")
     assertEquals(Secrets.shell(List("A" -> "1")), "export A='1'\n")
     assertEquals(Secrets.envEntries("", List("prod/x-y" -> "1")), Left(ErrorCode.EnvNameInvalid))
     assertEquals(Secrets.envEntries("", List("a/B" -> "1", "a_B" -> "2")), Left(ErrorCode.EnvNameDuplicated))

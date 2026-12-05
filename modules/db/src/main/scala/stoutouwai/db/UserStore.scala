@@ -15,25 +15,33 @@ import java.util.UUID
 /** ユーザー・グループ・セッション・ログイン途中の状態・APIキー。 */
 final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
-  private val userCols = fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.timezone"
+  private val userCols = fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.timezone, u.service"
 
   // ---------------------------------------------------------------- ユーザー
 
   /**
    * ログイン時に作成・更新する。アイコン（avatar）は IdP（sruru）で登録したもの（picture）をそのまま写す。IdP で外されていたら（None）こちらも外す。
-   * timezone は新しく作るときだけ使う。
+   * timezone は新しく作るときだけ使う。サービスアカウントと同じ sub ではログインさせない（None）。
    */
   def upsert(sub: String,
              name: String,
              email: Option[String],
              avatar: Option[String],
-             timezone: String = "Asia/Tokyo"): IO[User] = tx(
+             timezone: String = "Asia/Tokyo"): IO[Option[User]] = tx(
     sql"""insert into app_user (id, sub, name, email, avatar_url, timezone, last_login_at)
           values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $timezone, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email, avatar_url = excluded.avatar_url,
             last_login_at = now()
-          returning id, sub, name, email, avatar_url, is_admin, disabled, timezone""".query[User].unique
+          where not app_user.service
+          returning id, sub, name, email, avatar_url, is_admin, disabled, timezone, service""".query[User].option
   )
+
+  /** サービスアカウントを作る（sub は service:<ID>. IdP からはログインできない）. */
+  def createService(name: String): IO[User] = {
+    val id = UUID.randomUUID()
+    tx(sql"""insert into app_user (id, sub, name, service) values ($id, ${s"service:$id"}, $name, true)
+             returning id, sub, name, email, avatar_url, is_admin, disabled, timezone, service""".query[User].unique)
+  }
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
@@ -63,11 +71,11 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       ),
       Option.when(!includeDisabled)(fr"not u.disabled")
     ).flatten
-    (fr"""select u.id, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.last_login_at,
+    (fr"""select u.id, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.last_login_at, u.service,
                  coalesce((select array_agg(g.name order by g.name) from user_group g join group_member m on m.group_id = g.id where m.user_id = u.id), '{}')
           from app_user u""" ++ Sql.whereAnd(where) ++ fr"order by u.name limit $limit")
-      .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], List[String])]
-      .map((id, n, e, a, ad, d, l, g) => UserDto(id, n, e, a, ad, d, l, g)).to[List]
+      .query[(UUID, String, Option[String], Option[String], Boolean, Boolean, Option[Instant], Boolean, List[String])]
+      .map((id, n, e, a, ad, d, l, sv, g) => UserDto(id, n, e, a, ad, d, l, g, sv)).to[List]
   }
 
   def update(id: UUID, isAdmin: Option[Boolean], disabled: Option[Boolean]): IO[Boolean] = tx {

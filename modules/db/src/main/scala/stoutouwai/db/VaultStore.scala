@@ -89,12 +89,12 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- メンバー
 
   def members(vaultId: UUID): IO[List[MemberDto]] = tx(
-    sql"""select u.id, u.name, u.avatar_url, g.name, m.role from vault_member m
+    sql"""select u.id, u.name, u.avatar_url, coalesce(u.service, false), g.name, m.role from vault_member m
           left join app_user u on u.id = m.user_id left join user_group g on g.id = m.group_id
           where m.vault_id = $vaultId order by m.group_id is not null, coalesce(u.name, g.name)"""
-      .query[(Option[UUID], Option[String], Option[String], Option[String], String)]
-      .map((uid, un, ua, gn, role) =>
-        MemberDto((uid, un).mapN((i, n) => UserBrief(i, n, ua)), gn, role)
+      .query[(Option[UUID], Option[String], Option[String], Boolean, Option[String], String)]
+      .map((uid, un, ua, sv, gn, role) =>
+        MemberDto((uid, un).mapN((i, n) => UserBrief(i, n, ua, sv)), gn, role)
       ).to[List]
   )
 

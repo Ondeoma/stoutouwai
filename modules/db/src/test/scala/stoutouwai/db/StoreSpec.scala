@@ -34,7 +34,7 @@ trait DbSuite extends CatsEffectSuite {
     }
 
   protected def newUser(users: UserStore, name: String, avatar: Option[String] = None): IO[User] =
-    users.upsert(s"test:${UUID.randomUUID()}", name, Some(s"${UUID.randomUUID()}@example.com"), avatar)
+    users.upsert(s"test:${UUID.randomUUID()}", name, Some(s"${UUID.randomUUID()}@example.com"), avatar).map(_.get)
 }
 
 class StoreSpec extends DbSuite {
@@ -43,12 +43,26 @@ class StoreSpec extends DbSuite {
     val users = new UserStore(xa)
     val sub = s"test:${UUID.randomUUID()}"
     for {
-      a <- users.upsert(sub, "山田", None, Some("https://idp.example/avatars/1.png"))
+      a <- users.upsert(sub, "山田", None, Some("https://idp.example/avatars/1.png")).map(_.get)
       _ = assertEquals(a.avatarUrl, Some("https://idp.example/avatars/1.png"))
-      b <- users.upsert(sub, "山田 太郎", None, Some("https://idp.example/avatars/2.png"))
+      b <- users.upsert(sub, "山田 太郎", None, Some("https://idp.example/avatars/2.png")).map(_.get)
       _ = assertEquals((b.id, b.name, b.avatarUrl), (a.id, "山田 太郎", Some("https://idp.example/avatars/2.png")))
-      c <- users.upsert(sub, "山田 太郎", None, None)
+      c <- users.upsert(sub, "山田 太郎", None, None).map(_.get)
       _ = assertEquals(c.avatarUrl, None)
+    } yield ()
+  }
+
+  withDb("サービスアカウント: 同じ sub ではログインできない") { xa =>
+    val users = new UserStore(xa)
+    for {
+      sa <- users.createService("配置の作業")
+      _ = assert(sa.service && sa.sub.startsWith("service:"))
+      r <- users.upsert(sa.sub, "なりすまし", None, None)
+      _ = assertEquals(r, None)
+      after <- users.find(sa.id)
+      _ = assertEquals(after.map(_.name), Some("配置の作業"))
+      listed <- users.list(None, includeDisabled = true, 2000)
+      _ = assert(listed.find(_.id == sa.id).exists(_.service))
     } yield ()
   }
 

@@ -26,7 +26,8 @@ final case class UserDto(id: UUID,
                          isAdmin: Boolean,
                          disabled: Boolean,
                          lastLoginAt: Option[Timestamp],
-                         groups: List[String]) derives Encoder.AsObject, Decoder
+                         groups: List[String],
+                         service: Boolean = false) derives Encoder.AsObject, Decoder
 
 final case class MeDto(id: UUID,
                        name: String,
@@ -50,6 +51,8 @@ final case class ApiKeyDto(id: UUID,
 
 final case class CreateApiKeyReq(name: String, scopes: List[String], expiresInDays: Option[Int])
   derives Encoder.AsObject, Decoder
+
+final case class CreateServiceAccountReq(name: String) derives Encoder.AsObject, Decoder
 
 final case class CreatedApiKeyDto(key: String, info: ApiKeyDto) derives Encoder.AsObject, Decoder
 

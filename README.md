@@ -9,7 +9,9 @@ stoutouwai は、チームのシークレット（パスワード・API キー�
 - **版の履歴**: 値を変えるたびに版が増え、前の版の値を見たり、その値に戻したりできます
 - **アクセストークン**: サーバーや CI が、人のログインなしに値を取り出すためのトークン（`stoutouwai_vt_…`）。パスの接頭辞（例: `prod/`）で範囲を絞り、
   読み取りだけか書き込みも許すかを決めます。有効期限・最終使用日時が残ります
-- **まとめて取り出す**: 金庫（か接頭辞の下）のシークレットを `.env`・`export` 付きのシェル・JSON の形でまとめて取り出せます（[scripts/fetch-env.sh](scripts/fetch-env.sh)）
+- **まとめて取り出す**: 金庫（か接頭辞の下）のシークレットを `.env`・systemd の `EnvironmentFile`・`export` 付きのシェル・JSON の形でまとめて取り出せます（[scripts/fetch-env.sh](scripts/fetch-env.sh)）
+- **サービスアカウント**: 配置の作業やスクリプトなど、人ではないものが使う利用者。管理の画面で作り、API キーを発行します（ログインはできません）。
+  複数の金庫をまとめて扱うときに使います（1 つの金庫を読むだけなら、範囲を絞れるアクセストークンを使います）
 - **監査ログ**: 値を見た・取り出した・変えた・メンバーを変えた記録を、金庫ごとに残します（値そのものは残しません）
 - **暗号化**: 値は金庫ごとの鍵（AES-256-GCM）で暗号化して DB に置き、金庫の鍵は親鍵（`MASTER_KEY`）で暗号化します。親鍵は入れ替えられます
 - **兄弟のサービスとの連携**: ログインとアイコンは **sruru**（IdP）、観測は **skorimako**
@@ -96,6 +98,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 ## API
 
 - **API キー**: 個人設定で発行する（`stoutouwai_…`。スコープは read・write・admin。DB にはハッシュだけを保存）。あなたの権限で使う。
+  サービスアカウントの API キーは、システム管理者が管理の画面で発行する（そのサービスアカウントの役割で使う）。
 - **アクセストークン**: 金庫の設定で発行する（`stoutouwai_vt_…`）。その金庫の、接頭辞の下のシークレットだけを扱える。
 - どちらも `Authorization: Bearer <キー>` で送る。
 
@@ -109,20 +112,31 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `GET /api/vaults/{金庫}/secrets` | シークレットの一覧（値は含まない） |
 | `GET`・`PUT`・`DELETE /api/vaults/{金庫}/secrets/{パス}` | 値の取り出し（`?version=` で前の版）・作成と変更（`value` か `generate`）・削除 |
 | `GET /api/vaults/{金庫}/versions/{パス}`・`POST …/restore/{パス}` | 版の履歴・前の版の値に戻す |
-| `GET /api/vaults/{金庫}/env?prefix=prod/&format=dotenv` | まとめて取り出す（`dotenv`・`shell`・`json`） |
+| `GET /api/vaults/{金庫}/env?prefix=prod/&format=dotenv` | まとめて取り出す（`dotenv`・`systemd`・`shell`・`json`） |
+| `POST /api/admin/service-accounts`・`GET`・`POST /api/admin/users/{ID}/api-keys`・`DELETE …/api-keys/{キーの ID}` | サービスアカウントの作成・API キーの一覧・発行・失効（システム管理者。作成と発行は画面のセッションからだけ） |
 
 ```bash
 STOUTOUWAI_URL=https://stoutouwai.example.com STOUTOUWAI_TOKEN=stoutouwai_vt_... scripts/fetch-env.sh infra prod/ > .env
 ```
 
 `scripts/fetch-env.sh` は、トークンを平文で流さないよう、`https://` の URL だけを受け付けます（`http://` は localhost だけ）。
-`.env` の値は、`'` を含まなければ `'…'`、`'` を含めば `"…"` で囲みます（`'` と `"`・`\`・`$`・改行を同時に含む値は、シェルの書き方 `'\''` になります）。
+接続に 5 秒、全体に 20 秒の上限があります（`STOUTOUWAI_CONNECT_TIMEOUT`・`STOUTOUWAI_TIMEOUT` で変えられます）。
+
+systemd のサービスで読むときは `FORMAT=systemd` を使います。どの値もダブルクォートで囲み、`\`・`"`・`` ` ``・`$` の前に `\` を置くので、`EnvironmentFile=` でそのままの値として読めます。
+
+```bash
+FORMAT=systemd STOUTOUWAI_URL=... STOUTOUWAI_TOKEN=... scripts/fetch-env.sh skea prod/ > /etc/skea/secrets.env
+```
+
+`.env`（`dotenv`）の値は、`'` を含まなければ `'…'`、`'` を含めば `"…"` で囲みます（`'` と `"`・`\`・`$`・改行を同時に含む値は、シェルの書き方 `'\''` になります）。
 
 ## 安全のための決まり
 
 - 値は金庫ごとの鍵で暗号化し、暗号文はシークレットと版に結び付けます（別のシークレット・別の版の暗号文に差し替えても復号できません）。
 - 値はログ・監査ログ・エラーの文言に出しません。API の応答には `Cache-Control: no-store` を付けます。
 - アクセストークンと API キーは、DB にハッシュだけを置きます。発行した直後に一度だけ見せます。
+- API キーは画面のセッションからだけ発行できます（漏れた API キーで、新しいキーやサービスアカウントは作れません）。
+- サービスアカウントは IdP からログインできません（IdP の利用者と sub が重なっても、ログインを断ります）。外すときは、管理の画面で「無効」にします。
 - アクセストークンでは、メンバー・トークン・金庫の設定を変えられません。人の API キーで管理の操作をするには admin スコープが要ります。
 - 消した金庫・シークレットは、30 日たつと版の履歴ごと消えます。監査ログは 2 年残します。
 - IdP のグループは、ログインしたときに写します。退職などで外す人は、IdP で外すのに加えて、stoutouwai の管理の画面でも無効にしてください

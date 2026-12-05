@@ -4,13 +4,14 @@
 #   STOUTOUWAI_URL=https://stoutouwai.example.com STOUTOUWAI_TOKEN=stoutouwai_vt_... \
 #     scripts/fetch-env.sh <金庫> [接頭辞（例: prod/）] > .env
 #
-# 形式は FORMAT で選ぶ（dotenv〈既定〉・shell〈export 付き〉・json）。
+# 形式は FORMAT で選ぶ（dotenv〈既定〉・systemd〈EnvironmentFile 用〉・shell〈export 付き〉・json）。
+# 時間の上限は STOUTOUWAI_CONNECT_TIMEOUT（接続、既定 5 秒）と STOUTOUWAI_TIMEOUT（全体、既定 20 秒）。
 # 接頭辞の下のパスは、接頭辞を除き / を _ にした名前になる（prod/db/PASSWORD → db_PASSWORD）。
 # 例: eval "$(FORMAT=shell scripts/fetch-env.sh infra prod/)"
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ -z "${STOUTOUWAI_URL:-}" ] || [ -z "${STOUTOUWAI_TOKEN:-}" ]; then
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 fi
 
@@ -43,4 +44,4 @@ url="${STOUTOUWAI_URL%/}/api/vaults/$(urlenc "$vault")/env?format=$(urlenc "$for
 
 # トークンはコマンドラインに出さない（ps で見えないよう、ヘッダーは標準入力から渡す）
 printf 'Authorization: Bearer %s\n' "$STOUTOUWAI_TOKEN" |
-  curl -fsS --proto "$proto" -H @- "$url"
+  curl -fsS --proto "$proto" --connect-timeout "${STOUTOUWAI_CONNECT_TIMEOUT:-5}" --max-time "${STOUTOUWAI_TIMEOUT:-20}" -H @- "$url"

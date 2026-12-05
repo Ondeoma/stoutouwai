@@ -52,6 +52,15 @@ object Secrets {
   /** dotenv（KEY='value'）. */
   def dotenv(entries: List[(String, String)]): String = entries.map((k, v) => s"$k=${dotenvValue(v)}\n").mkString
 
+  /**
+   * systemd の EnvironmentFile でそのまま読める形（KEY="value"）. ダブルクォートの中では \ " ` $ の前に \ を置く.
+   * systemd は値の中の $ を展開しないが、\$ は $ として読むので、どの値もそのままの値になる（改行も 1 つの値になる）.
+   */
+  def systemd(entries: List[(String, String)]): String = entries.map { (k, v) =>
+    val esc = v.flatMap(c => if c == '\\' || c == '"' || c == '`' || c == '$' then s"\\$c" else c.toString)
+    s"$k=\"$esc\"\n"
+  }.mkString
+
   /** シェルで eval できる形（export KEY='value'）. */
   def shell(entries: List[(String, String)]): String = entries.map((k, v) => s"export $k=${quote(v)}\n").mkString
 }

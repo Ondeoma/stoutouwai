@@ -298,6 +298,49 @@ class ApiSpec extends DbSuite {
     }
   }
 
+  withDb("サービスアカウント: 画面のシステム管理者だけが作ってキーを発行でき、キーで金庫を扱える") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    for {
+      adm <- newUser(e.users, "システム管理者")
+      _ <- e.users.update(adm.id, Some(true), None)
+      adm2 <- e.users.find(adm.id).map(_.get)
+      plain <- newUser(e.users, "ふつうの人")
+      ckAdm <- e.sess.issue(adm2)
+      ckPlain <- e.sess.issue(plain)
+      post = (ck: org.http4s.ResponseCookie, path: String, body: Json) =>
+        e.app.run(Request[IO](Method.POST, Uri.unsafeFromString(path))
+          .addCookie(cfg.cookieName, ck.content).putHeaders("Origin" -> cfg.publicUrl).withEntity(body))
+          .flatMap(r => r.as[Json].map(r.status -> _))
+      byPlain <- post(ckPlain, "/api/admin/service-accounts", Json.obj("name" -> "配置".asJson))
+      admKey <- key(e, adm2)
+      byKey <- call(e, Method.POST, "/api/admin/service-accounts", admKey, Some(Json.obj("name" -> "配置".asJson)))
+      created <- post(ckAdm, "/api/admin/service-accounts", Json.obj("name" -> "配置".asJson))
+      saId = str(created._2, "id")
+      keyReq = Json.obj("name" -> "本番".asJson, "scopes" -> List("read", "write").asJson, "expiresInDays" -> 30.asJson)
+      forHuman <- post(ckAdm, s"/api/admin/users/${plain.id}/api-keys", keyReq)
+      issued <- post(ckAdm, s"/api/admin/users/$saId/api-keys", keyReq)
+      saKey = str(issued._2, "key")
+      listed <- call(e, Method.GET, s"/api/admin/users/$saId/api-keys", admKey)
+      mkVault <- call(e, Method.POST, "/api/vaults", saKey, Some(Json.obj("name" -> v.asJson)))
+      put <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", saKey, Some(Json.obj("value" -> "a\"$b".asJson)))
+      envR <- e.app.run(Request[IO](Method.GET, Uri.unsafeFromString(s"/api/vaults/$v/env?prefix=prod/&format=systemd"))
+        .putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, saKey)))).flatMap(_.bodyText.compile.string)
+      sys <- call(e, Method.GET, "/api/admin/users", saKey)
+    } yield {
+      assertEquals(byPlain._1, Status.Forbidden)
+      assertEquals(byKey._1, Status.Forbidden)
+      assertEquals(created._1, Status.Created)
+      assertEquals(created._2.hcursor.get[Boolean]("bot"), Right(true))
+      assertEquals(forHuman._1, Status.BadRequest)
+      assertEquals(issued._1, Status.Created)
+      assertEquals(listed._2.asArray.map(_.size), Some(1))
+      assertEquals(List(mkVault._1, put._1), List(Status.Created, Status.Ok))
+      assertEquals(envR, "A=\"a\\\"\\$b\"\n")
+      assertEquals(sys._1, Status.Forbidden)
+    }
+  }
+
   withDb("読めない本文の応答に値を出さない. 同じパスへの同時の作成は、版を1つずつ進める") { xa =>
     val e = env(xa)
     val v = vaultName
