@@ -86,7 +86,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じる |
 | `LOG_FORMAT`（`text`・`json`）・`LOG_LEVEL` | 標準出力のログ |
 | `NODE_ID` | ノードの名前（ログとリースに出る。省略するとホスト名から作る） |
-| `DEV_LOGIN` | `true` で開発用のログイン（名前だけ）。`PUBLIC_URL` が localhost のときだけ使える。このときは 127.0.0.1 だけで待ち受ける |
+| `DEV_LOGIN` | `true` で開発用のログイン（名前だけ）。`PUBLIC_URL` が localhost のときか、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える。このときは 127.0.0.1 だけで待ち受ける |
 
 ### 親鍵の入れ替え
 
