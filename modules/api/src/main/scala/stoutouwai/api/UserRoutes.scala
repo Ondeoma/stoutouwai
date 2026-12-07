@@ -5,7 +5,8 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import sbirds.auth.Crypto
+import cats.syntax.all.*
+import sbirds.auth.{Crypto, IdpDirectory}
 import stoutouwai.auth.ApiKeys
 import stoutouwai.core.*
 import stoutouwai.db.*
@@ -15,7 +16,8 @@ import java.time.Instant
 import java.util.UUID
 
 /** 自分の情報・APIキー、ユーザーの一覧、管理画面（ユーザー・サービスアカウント・監査ログ）。 */
-final class UserRoutes(users: UserStore, activity: ActivityStore, val sessions: SessionAuth) extends RouteSupport {
+final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirectory, val sessions: SessionAuth)
+  extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "api" / "me" => getMe(req)
@@ -73,11 +75,14 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, val sessions: 
     )
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ =>
-      users.list(param(req, "q"), includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
-        Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl, u.service)))
-      )
-    )
+    authed(req) { _ =>
+      val q = param(req, "q")
+      // IdP にいて、まだ stoutouwai にログインしたことのない人も候補に出す（先に登録して、ほかのユーザーと同じに扱う）
+      q.traverse_(idp.preload(_)(u => users.preRegister(u.sub, u.name, u.email))) *>
+        users.list(q, includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
+          Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl, u.service)))
+        )
+    }
 
   private def getAdminUsers(req: Request[IO]): IO[Response[IO]] =
     admin(req)(_ => users.list(param(req, "q"), includeDisabled = true, 2000).flatMap(Ok(_)))

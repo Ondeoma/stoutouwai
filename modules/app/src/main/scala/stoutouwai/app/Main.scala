@@ -9,7 +9,7 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import stoutouwai.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stoutouwai.core.{ErrorCode, Keyring}
 import sbirds.http.{Errors, Health, Spa}
 import stoutouwai.db.*
@@ -65,7 +65,7 @@ object Main extends IOApp.Simple {
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
             new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
-            new UserRoutes(users, activity, sess).routes <+>
+            new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new VaultRoutes(svc, sess).routes <+>
             new SecretRoutes(svc, sess).routes <+>
             RumRoutes.routes

@@ -25,7 +25,8 @@ class ApiSpec extends DbSuite {
     val users = new UserStore(xa); val vaults = new VaultStore(xa); val activity = new ActivityStore(xa)
     val sess = new SessionAuth(users, vaults, cfg)
     val svc = new VaultService(vaults, activity, keys)
-    val rest = new UserRoutes(users, activity, sess).routes <+> new VaultRoutes(svc, sess).routes <+>
+    val rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess).routes <+>
+      new VaultRoutes(svc, sess).routes <+>
       new SecretRoutes(svc, sess).routes
     Env(Guards(rest, cfg).orNotFound, users, activity, sess)
   }
