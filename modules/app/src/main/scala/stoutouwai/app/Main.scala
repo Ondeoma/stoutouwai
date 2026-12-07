@@ -23,7 +23,8 @@ final case class AppConfig(port: Int,
                            api: ApiConfig,
                            staticDir: Option[String],
                            keyring: Keyring,
-                           nodeId: String)
+                           nodeId: String,
+                           bindHost: com.comcast.ip4s.Host)
 
 object Main extends IOApp.Simple {
 
@@ -39,7 +40,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db)
       _ <- sbirds.observe.Log.println(s"[stoutouwai] database migrated ($n migration(s) applied); node ${cfg.nodeId}")
       _ <- (for {
         _ <- Telemetry.resource("stoutouwai", version, runtime)
@@ -77,8 +78,8 @@ object Main extends IOApp.Simple {
           sbirds.http.RateLimit.clientIp(_, cfg.api.rateLimit.trustedProxies)
         )
         _ <- EmberServerBuilder.default[IO]
-          // 開発用のログイン（名前だけで入れる）のときは、同じ LAN からも入れないよう、この機械の中だけで待ち受ける
-          .withHost(if (cfg.api.devLogin) ipv4"127.0.0.1" else ipv4"0.0.0.0")
+          // 開発用のログイン（名前だけで入れる）のときは、既定ではこの機械の中だけで待ち受ける（Config の BIND_HOST）
+          .withHost(cfg.bindHost)
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
           .withShutdownTimeout(5.seconds)
           .withHttpApp(httpApp)
@@ -86,15 +87,6 @@ object Main extends IOApp.Simple {
         _ <- Resource.eval(sbirds.observe.Log.println(s"[stoutouwai] listening on :${cfg.port} (${cfg.api.publicUrl})"))
       } yield ()).useForever
     } yield ()
-
-  /** DB（Patroni のプライマリ）が使えるまで待ってからマイグレーションする。複数ノード同時起動でも Flyway のロックで1回だけ適用される。 */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        sbirds.observe.Log.println(s"[stoutouwai] database not ready (${e.getMessage.take(120)}); retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
 
   /** 前の親鍵で暗号化した金庫の鍵を、今の親鍵で暗号化し直す（1ノードだけ. 失敗しても起動は続ける）. */
   private def rewrap(svc: VaultService, lock: JobLock): IO[Unit] =

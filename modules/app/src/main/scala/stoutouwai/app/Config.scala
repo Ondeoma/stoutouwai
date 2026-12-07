@@ -49,6 +49,9 @@ object Config {
             acc.flatMap(l => Keyring.parseKey(k).left.map(e => s"MASTER_KEY_PREVIOUS の ${i + 1} 番目: $e").map(l :+ _))
         }
       rate <- RateLimitConfig.fromEnv()
+      // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは、同じ LAN からも入れないよう 127.0.0.1）.
+      // 複数台の試験（docker-compose.ha.yml）では、ロードバランサーから届くよう 0.0.0.0 を明示する
+      bind <- bindHost(devLogin)
       tz <- opt("TIMEZONE").getOrElse("Asia/Tokyo") match {
         case z if scala.util.Try(java.time.ZoneId.of(z)).isSuccess => Right(z)
         case z => Left(s"TIMEZONE が正しくありません: $z（例: Asia/Tokyo）")
@@ -71,7 +74,8 @@ object Config {
         staticDir = opt("STATIC_DIR"),
         keyring = new Keyring(master, previous),
         nodeId = opt("NODE_ID").getOrElse(java.net.InetAddress.getLocalHost.getHostName + "-" +
-          java.util.UUID.randomUUID().toString.take(8))
+          java.util.UUID.randomUUID().toString.take(8)),
+        bindHost = bind
       )
     }).left.map(new IllegalArgumentException(_))
   )

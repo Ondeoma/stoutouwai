@@ -77,6 +77,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `MASTER_KEY` | 親鍵（必須。`openssl rand -base64 32` で作る 32 バイト。**全ノードで同じ値**。失うとシークレットは二度と読めません） |
 | `MASTER_KEY_PREVIOUS` | 親鍵を入れ替えるときの前の親鍵（カンマ区切りで複数可）。起動時に金庫の鍵を今の親鍵で暗号化し直す。全部済んだら外してよい |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
+| `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。`OIDC_GROUPS_CLAIM`（既定 `groups`） |
 | `ADMIN_GROUPS` | システム管理者にする IdP のグループ（カンマ区切り）。システム管理者は、どの金庫でも管理者として扱う |
@@ -90,10 +91,12 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 
 ### 親鍵の入れ替え
 
-1. 新しい親鍵を作り、`MASTER_KEY` に新しい値、`MASTER_KEY_PREVIOUS` に今までの値を入れて、全ノードを起動し直す。
-2. 起動したノードのうち1つが、すべての金庫の鍵を新しい親鍵で暗号化し直す（シークレットの値そのものは暗号化し直さない）。
+1. 新しい親鍵を作る。複数台で動かしているときは、先に `MASTER_KEY` は今のまま、`MASTER_KEY_PREVIOUS` に**新しい**値を入れて、全ノードを起動し直す
+   （全ノードが新しい親鍵で読めるようにしておく。これを飛ばすと、次の手順で 1 台ずつ起動し直している間、古い設定のノードが金庫の鍵を読めず、シークレットを返せない）。
+2. `MASTER_KEY` に新しい値、`MASTER_KEY_PREVIOUS` に今までの値を入れて、全ノードを起動し直す。
+3. 起動したノードのうち1つが、すべての金庫の鍵を新しい親鍵で暗号化し直す（シークレットの値そのものは暗号化し直さない）。
    入れ替えの途中に古い設定のノードが作った金庫の鍵も、1時間ごとの定期処理で暗号化し直す。
-3. 全ノードを新しい設定にしてから1時間以上たち、ログに「知らない親鍵」の警告が出ていなければ、`MASTER_KEY_PREVIOUS` を外してよい。
+4. 全ノードを新しい設定にしてから1時間以上たち、ログに「知らない親鍵」の警告が出ていなければ、`MASTER_KEY_PREVIOUS` を外してよい。
 
 ## API
 
