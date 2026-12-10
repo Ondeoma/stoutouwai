@@ -3,25 +3,29 @@
 stoutouwai は、チームのシークレット（パスワード・API キー・証明書などの秘密の値）を安全に預けて、人とサーバーに必要な分だけ渡すためのツールです。ログインは OpenID Connect（OIDC）。ライセンス: MIT
 
 - **金庫**: シークレットは「金庫」にまとめて預けます。金庫ごとにメンバー（人か IdP のグループ）と役割（読み取り・書き込み・管理）を決めます。
-  メンバーでない人には、金庫があることも見せません
+  メンバーでない人には、金庫の中身・メンバーを見せません（金庫の一覧にも出しません。名前は全体で一意なので、同じ名前で作ろうとすると、その名前が使われていることは分かります）
   IdP が sruru なら、まだ一度もログインしていない人もメンバーの候補に出ます（ユーザーを探すときに sruru の利用者を先に登録します）
-- **シークレット**: `prod/DB_PASSWORD` のようなパスで置き、画面ではフォルダーごとに並べます。値は表示（30 秒で隠れる）・コピーができ、
+- **シークレット**: `prod/DB_PASSWORD` のようなパスで置き、画面ではフォルダーごとに並べます。値は表示（30 秒で隠れる）・コピー（30 秒後にクリップボードを空にする）ができ、
   ランダムな値も作れます（長さと文字の種類を選ぶ）
-- **版の履歴**: 値を変えるたびに版が増え、前の版の値を見たり、その値に戻したりできます
+- **版の履歴**: 値を変えるたびに版が増え、前の版の値を見たり、その値に戻したりできます（新しい方から 100 版まで残します）。
+  誤って入れた値・漏れた値は、金庫の管理者が版ごと消せます
 - **アクセストークン**: サーバーや CI が、人のログインなしに値を取り出すためのトークン（`stoutouwai_vt_…`）。パスの接頭辞（例: `prod/`）で範囲を絞り、
   読み取りだけか書き込みも許すかを決めます。有効期限・最終使用日時が残ります
 - **まとめて取り出す**: 金庫（か接頭辞の下）のシークレットを `.env`・systemd の `EnvironmentFile`・`export` 付きのシェル・JSON の形でまとめて取り出せます（[scripts/fetch-env.sh](scripts/fetch-env.sh)）
 - **サービスアカウント**: 配置の作業やスクリプトなど、人ではないものが使う利用者。管理の画面で作り、API キーを発行します（ログインはできません）。
   複数の金庫をまとめて扱うときに使います（1 つの金庫を読むだけなら、範囲を絞れるアクセストークンを使います）
 - **監査ログ**: 値を見た・取り出した・変えた・メンバーを変えた記録を、金庫ごとに残します（値そのものは残しません）
-- **暗号化**: 値は金庫ごとの鍵（AES-256-GCM）で暗号化して DB に置き、金庫の鍵は親鍵（`MASTER_KEY`）で暗号化します。親鍵は入れ替えられます
-- **兄弟のサービスとの連携**: ログインとアイコンは **sruru**（IdP）、観測は **skorimako**
+- **暗号化**: 値は金庫ごとの鍵（AES-256-GCM）で暗号化して DB に置き、金庫の鍵は親鍵（`MASTER_KEY`）で暗号化します。親鍵も金庫の鍵も入れ替えられます
+- **兄弟のサービスとの連携**: ログインとアイコンは **sruru**（IdP）、観測は **skorimako**（サーバーのログ・トレース・メトリクスだけ。画面には別のオリジンのスクリプトを読み込みません）
 - レスポンシブ対応、ダークモード
 
 兄弟のシステム: [skea](https://github.com/Ondeoma/skea)（タスク管理）、[skiwi](https://github.com/Ondeoma/skiwi)（Wiki）、
 [skawau](https://github.com/Ondeoma/skawau)（ファイル共有）、[skuaka](https://github.com/Ondeoma/skuaka)（カレンダー）、[skaka](https://github.com/Ondeoma/skaka)（Web 会議）、
 [stui](https://github.com/Ondeoma/stui)（チャット）、[skereru](https://github.com/Ondeoma/skereru)（メール）、[smohua](https://github.com/Ondeoma/smohua)（フォーム）、
-[skorimako](https://github.com/Ondeoma/skorimako)（オブザーバビリティ）、[sruru](https://github.com/Ondeoma/sruru)（IdP）。
+[skokako](https://github.com/Ondeoma/skokako)（QA データベース）、[skotare](https://github.com/Ondeoma/skotare)（監視・ステータスページ）、
+[spiwakawaka](https://github.com/Ondeoma/spiwakawaka)（Git のホスティング）、[skakapo](https://github.com/Ondeoma/skakapo)（AI エージェント）、
+[skorimako](https://github.com/Ondeoma/skorimako)（オブザーバビリティ）、[sruru](https://github.com/Ondeoma/sruru)（IdP）、
+[sweka](https://github.com/Ondeoma/sweka)（プレビュー・デプロイ）。
 
 設計の詳細は [docs/design.md](docs/design.md)。
 
@@ -30,10 +34,9 @@ stoutouwai は、チームのシークレット（パスワード・API キー�
 | モジュール | 内容 |
 |---|---|
 | `modules/shared` | バックエンドと画面（Scala.js）で共有する API の型と、名前の決まり（circe） |
-| `modules/core` | ドメインの純粋なロジック（鍵束と暗号化・値の作成・役割・まとめての書き出し） |
-| `modules/db` | doobie のストア、Flyway のマイグレーション、ジョブのリース |
-| `modules/auth` | OIDC（Authorization Code + PKCE）、API キー、アクセストークン |
-| `modules/api` | http4s のルートと、金庫・シークレットのサービス（権限の確認と監査） |
+| `modules/core` | ドメインの純粋なロジック（鍵束と暗号化・値の作成・まとめての書き出し） |
+| `modules/db` | doobie のストア、Flyway のマイグレーション |
+| `modules/api` | http4s のルート、認証（セッション・API キー・アクセストークン）と、金庫・シークレットのサービス（権限の確認と監査）。OIDC のログインは sbirds-lib |
 | `modules/app` | 起動・設定（環境変数）・画面の配信 |
 | `modules/web` | 画面（[Scalactive](https://github.com/Ondeoma/scalactive) の `.st` 単一ファイルコンポーネント） |
 | `frontend/` | Vite。Scala.js の出力をビルドする。PWA の manifest・アイコン |
@@ -88,6 +91,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じる |
 | `LOG_FORMAT`（`text`・`json`）・`LOG_LEVEL` | 標準出力のログ |
 | `NODE_ID` | ノードの名前（ログとリースに出る。省略するとホスト名から作る） |
+| `API_KEY_IDLE_DAYS` | 個人の API キーを使える、最後に IdP からログインしてからの日数（既定 30。0 なら確かめない。サービスアカウントのキーには掛からない） |
 | `DEV_LOGIN` | `true` で開発用のログイン（名前だけ）。`PUBLIC_URL` が localhost のときか、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える。このときは 127.0.0.1 だけで待ち受ける |
 
 ### 親鍵の入れ替え
@@ -98,6 +102,16 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 3. 起動したノードのうち1つが、すべての金庫の鍵を新しい親鍵で暗号化し直す（シークレットの値そのものは暗号化し直さない）。
    入れ替えの途中に古い設定のノードが作った金庫の鍵も、1時間ごとの定期処理で暗号化し直す。
 4. 全ノードを新しい設定にしてから1時間以上たち、ログに「知らない親鍵」の警告が出ていなければ、`MASTER_KEY_PREVIOUS` を外してよい。
+
+この手順は、金庫の鍵（DEK）を新しい親鍵で包み直すだけで、DEK そのものと値の暗号文は変わりません。定期的な入れ替え・保管場所の変更にはこれで足ります。
+
+**親鍵が漏れたとき**は、漏れた親鍵とその時点の DB の写し（バックアップなど）があれば DEK を取り出せるので、上の手順に加えて次を行います。
+
+5. 金庫の鍵を作り直す: 管理の画面のセッションのシステム管理者が `POST /api/admin/rotate-keys`（すべての金庫）、
+   または金庫の管理者が金庫の設定の「金庫の鍵を作り直す」（`POST /api/vaults/{金庫}/rotate-key`）。新しい DEK を作り、すべての版を暗号化し直す。
+   これで、漏れた親鍵と古い DB の写しからは、作り直した後に書いた値を読めなくなる。
+6. それでも、漏れた時点の DB の写しにあった値は読まれるおそれがあるので、大切な値は値そのもの（パスワード・API キーなど）を作り直す。
+   古い値の入った前の版は、金庫の管理者が版の履歴から消せる。
 
 ## API
 
@@ -111,11 +125,12 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `GET /api/vaults`・`POST /api/vaults` | 金庫の一覧・作成（人だけ） |
 | `GET`・`PATCH`・`DELETE /api/vaults/{金庫}` | 金庫の情報・説明の変更・削除（削除は `?confirm={金庫}` が要る） |
 | `GET`・`PUT /api/vaults/{金庫}/members` | メンバーの一覧・置き換え |
-| `GET`・`POST /api/vaults/{金庫}/tokens`・`DELETE …/tokens/{ID}` | アクセストークンの一覧・発行・失効 |
+| `GET`・`POST /api/vaults/{金庫}/tokens`・`DELETE …/tokens/{ID}` | アクセストークンの一覧・発行（画面のセッションからだけ）・失効 |
 | `GET /api/vaults/{金庫}/audit` | 金庫の監査ログ |
+| `POST /api/vaults/{金庫}/rotate-key`・`POST /api/admin/rotate-keys` | 金庫の鍵（DEK）を作り直す（画面のセッションからだけ。後者はシステム管理者で、すべての金庫） |
 | `GET /api/vaults/{金庫}/secrets` | シークレットの一覧（値は含まない） |
 | `GET`・`PUT`・`DELETE /api/vaults/{金庫}/secrets/{パス}` | 値の取り出し（`?version=` で前の版）・作成と変更（`value` か `generate`）・削除 |
-| `GET /api/vaults/{金庫}/versions/{パス}`・`POST …/restore/{パス}` | 版の履歴・前の版の値に戻す |
+| `GET`・`DELETE /api/vaults/{金庫}/versions/{パス}`・`POST …/restore/{パス}` | 版の履歴・前の版を消す（`?version=`。金庫の管理者。今の版は消せない）・前の版の値に戻す |
 | `GET /api/vaults/{金庫}/env?prefix=prod/&format=dotenv` | まとめて取り出す（`dotenv`・`systemd`・`shell`・`json`） |
 | `POST /api/admin/service-accounts`・`GET`・`POST /api/admin/users/{ID}/api-keys`・`DELETE …/api-keys/{キーの ID}` | サービスアカウントの作成・API キーの一覧・発行・失効（システム管理者。作成と発行は画面のセッションからだけ） |
 
@@ -132,17 +147,25 @@ systemd のサービスで読むときは `FORMAT=systemd` を使います。ど
 FORMAT=systemd STOUTOUWAI_URL=... STOUTOUWAI_TOKEN=... scripts/fetch-env.sh skea prod/ > /etc/skea/secrets.env
 ```
 
-`.env`（`dotenv`）の値は、`'` を含まなければ `'…'`、`'` を含めば `"…"` で囲みます（`'` と `"`・`\`・`$`・改行を同時に含む値は、シェルの書き方 `'\''` になります）。
+`.env`（`dotenv`）の値は、いつもシングルクォート `'…'` で囲み、中の `'` は `'\''` にします（`source .env`・`set -a; . .env` で読んでも、`` ` ``・`$`・改行などは解釈されず、そのままの値になります。
+シェルでない dotenv の読み手によっては、`'` を含む値が崩れることがあります）。
 
 ## 安全のための決まり
 
 - 値は金庫ごとの鍵で暗号化し、暗号文はシークレットと版に結び付けます（別のシークレット・別の版の暗号文に差し替えても復号できません）。
 - 値はログ・監査ログ・エラーの文言に出しません。API の応答には `Cache-Control: no-store` を付けます。
 - アクセストークンと API キーは、DB にハッシュだけを置きます。発行した直後に一度だけ見せます。
-- API キーは画面のセッションからだけ発行できます（漏れた API キーで、新しいキーやサービスアカウントは作れません）。
+- API キー・アクセストークンは画面のセッションからだけ発行できます（漏れた API キーで、新しいキー・トークンやサービスアカウントは作れません）。
+- 個人の API キーには有効期限が要ります（365 日まで。省くと 90 日）。持ち主が 30 日（`API_KEY_IDLE_DAYS`）IdP からログインしていなければ使えません。
+- 画面のセッションは 12 時間です。
 - サービスアカウントは IdP からログインできません（IdP の利用者と sub が重なっても、ログインを断ります）。外すときは、管理の画面で「無効」にします。
 - アクセストークンでは、メンバー・トークン・金庫の設定を変えられません。人の API キーで管理の操作をするには admin スコープが要ります。
-- 消した金庫・シークレットは、30 日たつと版の履歴ごと消えます。監査ログは 2 年残します。
-- IdP のグループは、ログインしたときに写します。退職などで外す人は、IdP で外すのに加えて、stoutouwai の管理の画面でも無効にしてください
+- 消した金庫・シークレットは、7 日たつと版の履歴ごと消えます（それまではシステム管理者が DB から戻せます）。監査ログは 2 年残します。
+- 断った操作（権限のない金庫・接頭辞の外のパス・アクセストークンでの管理の操作）も、監査ログに `access.denied` で残します。
+- 量の上限: 1 人が作れる金庫は 100 個、1 つの金庫のシークレットは 1000 件まで。
+- IdP のグループは、ログインしたときに写します（セッションが 12 時間なので、遅くとも次のログインで反映されます）。
+  退職などで外す人は、IdP で外せば、セッションは 12 時間以内に切れ、個人の API キーも 30 日以内に使えなくなります。すぐに止めるには、stoutouwai の管理の画面でも無効にしてください
   （無効にすると、セッションと API キーがすぐに使えなくなります。その人が発行したアクセストークンは残るので、必要なら金庫の設定で失効させます）。
-- 状態を変える要求は、別のサイト（Origin が違う）からなら断ります。画面には CSP を付け、ほかのサイトへの埋め込みは許しません。
+- 状態を変える要求は、別のサイト（Origin が違う）からなら断ります。`Authorization` ヘッダーを付けた要求は、有効なキー・トークンでなければ Cookie のセッションでも通しません。
+- 画面には CSP を付け、ほかのサイトへの埋め込みと、別のオリジンのスクリプトは許しません。
+- 開発用のログイン（手元・プレビュー）の画面には、本物の値を入れないよう帯を出します（固定の親鍵で動くことがあるため）。

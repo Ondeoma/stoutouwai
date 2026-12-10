@@ -83,7 +83,7 @@ class StoreSpec extends DbSuite {
   private def vault(store: VaultStore, owner: User): IO[Vault] = {
     val id = UUID.randomUUID()
     val v = Vault(id, s"t-${id.toString.take(8)}", "", Array.fill(29)(1.toByte), "kek")
-    store.createVault(v, owner.id).map(ok => assert(ok)).as(v)
+    store.createVault(v, owner.id).map(r => assertEquals(r, Right(()))).as(v)
   }
 
   withDb("金庫: 作った人は管理者になり、同じ名前は作れない。消すと同じ名前で作り直せる") { xa =>
@@ -97,8 +97,8 @@ class StoreSpec extends DbSuite {
       again <- store.createVault(v.copy(id = UUID.randomUUID()), u.id)
     } yield {
       assertEquals(rs, List("admin"))
-      assert(!dup)
-      assert(again)
+      assertEquals(dup, Left(ErrorCode.VaultNameTaken))
+      assertEquals(again, Right(()))
     }
   }
 
@@ -131,7 +131,7 @@ class StoreSpec extends DbSuite {
 
   withDb("シークレット: 版を重ね、一覧・接頭辞・削除") { xa =>
     val users = new UserStore(xa); val store = new VaultStore(xa)
-    def seal(s: String)(id: UUID, n: Int): Array[Byte] = s"$s:$id:$n".getBytes("UTF-8")
+    def seal(s: String)(k: VaultKey, id: UUID, n: Int): Option[Array[Byte]] = Some(s"$s:$id:$n".getBytes("UTF-8"))
     for {
       u <- newUser(users, "書く人")
       v <- vault(store, u)
@@ -141,7 +141,7 @@ class StoreSpec extends DbSuite {
       prod <- store.secrets(v.id, "prod/")
       found <- store.findSecret(v.id, "prod/A")
       (id, _, _) = found.get
-      v1 <- store.versionValue(id, 1)
+      v1 <- store.versionValue(v.id, id, 1)
       vs <- store.versions(id)
       cur <- store.currentValues(v.id, "")
       _ <- store.deleteSecret(id)
@@ -149,9 +149,10 @@ class StoreSpec extends DbSuite {
     } yield {
       assertEquals((a, b), ((1, true), (2, false)))
       assertEquals(prod.map(s => (s.path, s.description, s.version)), List(("prod/A", "説明", 2)))
-      assertEquals(new String(v1.get, "UTF-8"), s"1:$id:1")
+      assertEquals(new String(v1.get._2, "UTF-8"), s"1:$id:1")
+      assertEquals(v1.map(_._1.kekId), Some("kek"))
       assertEquals(vs.map(x => (x.version, x.current)), List((2, true), (1, false)))
-      assertEquals(cur.map(_._1), List("dev/B", "prod/A"))
+      assertEquals(cur._2.map(_._1), List("dev/B", "prod/A"))
       assertEquals(gone, None)
     }
   }
@@ -175,6 +176,74 @@ class StoreSpec extends DbSuite {
       assertEquals(expired, None)
       assertEquals(list.map(_.name).sorted, List("ci", "old"))
       assertEquals(afterDelete, None)
+    }
+  }
+
+  withDb("上限: 1人が作れる金庫・金庫のシークレットの数. 版は新しい方から残し、今の版でない版は消せる") { xa =>
+    val users = new UserStore(xa); val store = new VaultStore(xa)
+    def seal(k: VaultKey, id: UUID, n: Int): Option[Array[Byte]] = Some(s"$id:$n".getBytes("UTF-8"))
+    for {
+      u <- newUser(users, "たくさん作る人")
+      v <- vault(store, u)
+      id2 = UUID.randomUUID()
+      tooMany <-
+        store.createVault(Vault(id2, s"t-${id2.toString.take(8)}", "", Array.fill(29)(1.toByte), "kek"), u.id, 1)
+      _ <- store.writeVersion(v.id, "A", None, "人", seal, maxSecrets = 1)
+      second <- store.writeVersion(v.id, "B", None, "人", seal, maxSecrets = 1).attempt
+      // 同じシークレットの新しい版は、数の上限に掛からない
+      _ <- (1 to 4).toList.traverse_(_ =>
+        store.writeVersion(v.id, "A", None, "人", seal, maxSecrets = 1, maxVersions = 2)
+      )
+      found <- store.findSecret(v.id, "A")
+      (id, cur, _) = found.get
+      vs <- store.versions(id)
+      current <- store.deleteVersion(id, cur)
+      old <- store.deleteVersion(id, cur - 1)
+      again <- store.deleteVersion(id, cur - 1)
+      left <- store.versions(id)
+      noKey <- store.writeVersion(v.id, "A", None, "人", (_, _, _) => None).attempt
+    } yield {
+      assertEquals(tooMany, Left(ErrorCode.VaultTooMany))
+      assertEquals(
+        second.left.toOption.collect { case e: sbirds.shared.AppError => e.code },
+        Some(ErrorCode.SecretTooMany)
+      )
+      assertEquals(cur, 5)
+      assertEquals(vs.map(_.version), List(5, 4))
+      assertEquals(current, Left(ErrorCode.VersionIsCurrent))
+      assertEquals(old, Right(()))
+      assertEquals(again, Left(ErrorCode.VersionNotFound))
+      assertEquals(left.map(_.version), List(5))
+      assertEquals(
+        noKey.left.toOption.collect { case e: sbirds.shared.AppError => e.code },
+        Some(ErrorCode.SecretDecryptFailed)
+      )
+    }
+  }
+
+  withDb("人の APIキー: 持ち主が長くログインしていなければ使えない（サービスアカウントは使える）") { xa =>
+    import doobie.implicits.*
+    import doobie.postgres.implicits.*
+    val users = new UserStore(xa)
+    val now = java.time.Instant.now()
+    def hash(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes("UTF-8"))
+    for {
+      u <- newUser(users, "しばらく来ない人")
+      sa <- users.createService("配置")
+      k = s"k-${u.id}"; ks = s"k-${sa.id}"
+      _ <- users.createKey(u.id, "手元", "p", hash(k), List("read"), None)
+      _ <- users.createKey(sa.id, "配置", "p", hash(ks), List("read"), None)
+      fresh <- users.findKey(hash(k), now, 30)
+      _ <-
+        sql"update app_user set last_login_at = now() - interval '40 days' where id = ${u.id}".update.run.transact(xa)
+      stale <- users.findKey(hash(k), now, 30)
+      unchecked <- users.findKey(hash(k), now, 0)
+      service <- users.findKey(hash(ks), now, 30)
+    } yield {
+      assert(fresh.isDefined)
+      assertEquals(stale, None)
+      assert(unchecked.isDefined)
+      assert(service.isDefined)
     }
   }
 }

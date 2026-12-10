@@ -1,10 +1,10 @@
 package stoutouwai.core
 
-import stoutouwai.shared.{GenerateReq, Rules, VaultRole}
+import stoutouwai.shared.{GenerateReq, Rules}
 
 import java.security.SecureRandom
 
-/** シークレットの値を作る・まとめて書き出す、役割を決める（純粋なロジック）. */
+/** シークレットの値を作る・まとめて書き出す（純粋なロジック）. */
 object Secrets {
   private val rnd = new SecureRandom()
 
@@ -23,10 +23,6 @@ object Secrets {
       Iterator.continually(cs(rnd.nextInt(cs.size))).take(g.length).mkString
     }
 
-  /** 本人の役割とグループの役割のうち、いちばん強いもの. システム管理者は admin. */
-  def effectiveRole(roles: List[String], isAdmin: Boolean): Option[String] =
-    if isAdmin then Some(VaultRole.Admin) else roles.filter(VaultRole.all.contains).maxByOption(VaultRole.rank)
-
   /** まとめて取り出すときの名前を決める. 環境変数の名前にできないもの・重なるものがあれば Left. */
   def envEntries(prefix: String, items: List[(String, String)]): Either[ErrorCode, List[(String, String)]] = {
     val named = items.map((p, v) => Rules.envKey(p, prefix) -> v)
@@ -35,22 +31,17 @@ object Secrets {
     else Right(named.sortBy(_._1))
   }
 
-  /** シングルクォートで囲む（中の ' は '\'' にする）. シェルでは、そのままの値として読める. */
+  /**
+   * シングルクォートで囲む（中の ' は '\'' にする）. シェルの source・eval では、どの値もそのままの値として読める
+   * （シングルクォートの中では ` $ \ " 改行も何も解釈されない. 改行を含む値も 1 つの値になる）.
+   */
   private def quote(v: String): String = "'" + v.replace("'", "'\\''") + "'"
 
   /**
-   * dotenv の値. よく使われる dotenv の読み手（コンテナの起動の設定・各言語のライブラリ）がそのままの値として読める書き方を選ぶ.
-   *  - ' を含まなければ、シングルクォート（中は何も解釈されない. 改行も 1 つの値になる）
-   *  - ' を含み、" \ $ 改行を含まなければ、ダブルクォート（中に解釈される文字が無い）
-   *  - どちらでもなければ、シェルと同じ '\'' の書き方（シェルの source では正しく読める. 読み手によっては崩れる）
+   * dotenv（KEY='value'）. `source .env`・`set -a; . .env` で読まれることがあるので、シェルで安全な書き方（シングルクォート）だけを使う.
+   * ' を含む値は '\'' の書き方になる（シェルでは正しく読める. シェルでない dotenv の読み手によっては崩れる）.
    */
-  private def dotenvValue(v: String): String =
-    if !v.contains('\'') then s"'$v'"
-    else if !v.exists(c => c == '"' || c == '\\' || c == '$' || c == '\n' || c == '\r') then s"\"$v\""
-    else quote(v)
-
-  /** dotenv（KEY='value'）. */
-  def dotenv(entries: List[(String, String)]): String = entries.map((k, v) => s"$k=${dotenvValue(v)}\n").mkString
+  def dotenv(entries: List[(String, String)]): String = entries.map((k, v) => s"$k=${quote(v)}\n").mkString
 
   /**
    * systemd の EnvironmentFile でそのまま読める形（KEY="value"）. ダブルクォートの中では \ " ` $ の前に \ を置く.
@@ -63,4 +54,24 @@ object Secrets {
 
   /** シェルで eval できる形（export KEY='value'）. */
   def shell(entries: List[(String, String)]): String = entries.map((k, v) => s"export $k=${quote(v)}\n").mkString
+}
+
+/** まとめて取り出すときの形式. json なら応答は application/json、ほかは text/plain. */
+enum EnvFormat(val name: String, val json: Boolean) {
+  case Dotenv extends EnvFormat("dotenv", false)
+  case Systemd extends EnvFormat("systemd", false)
+  case Shell extends EnvFormat("shell", false)
+  case Json extends EnvFormat("json", true)
+
+  def render(entries: List[(String, String)]): String = this match {
+    case Dotenv => Secrets.dotenv(entries)
+    case Systemd => Secrets.systemd(entries)
+    case Shell => Secrets.shell(entries)
+    case Json =>
+      io.circe.Json.obj(entries.map((k, v) => k -> io.circe.Json.fromString(v))*).noSpaces
+  }
+}
+
+object EnvFormat {
+  def parse(s: String): Option[EnvFormat] = values.find(_.name == s)
 }

@@ -2,10 +2,15 @@ package stoutouwai.api
 
 import cats.effect.*
 import org.http4s.*
+import io.circe.Json
+import io.circe.syntax.*
 import org.http4s.circe.CirceEntityCodec.*
 import stoutouwai.shared.*
 
-/** 金庫・メンバー・アクセストークン・金庫の監査ログ（人だけ）. シークレットは SecretRoutes. */
+/**
+ * 金庫・メンバー・アクセストークン・金庫の監査ログ・金庫の鍵の作り直し（人だけ）. シークレットは SecretRoutes.
+ * アクセストークンの発行と鍵の作り直しは、画面のセッションからだけ（漏れた APIキーから、失効させても残るトークンを作らせない）.
+ */
 final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -20,6 +25,8 @@ final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends Ro
     case req @ POST -> Root / "api" / "vaults" / name / "tokens" => postTokens(req, name)
     case req @ DELETE -> Root / "api" / "vaults" / name / "tokens" / UuidVar(id) => deleteToken(req, name, id)
     case req @ GET -> Root / "api" / "vaults" / name / "audit" => getAudit(req, name)
+    case req @ POST -> Root / "api" / "vaults" / name / "rotate-key" => postRotateKey(req, name)
+    case req @ POST -> Root / "api" / "admin" / "rotate-keys" => postRotateAllKeys(req)
   }
 
   private def getVaults(req: Request[IO]): IO[Response[IO]] = authed(req)(s => svc.list(s).flatMap(Ok(_)))
@@ -45,7 +52,7 @@ final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends Ro
     authed(req)(s => okJson(svc.tokens(name, s)))
 
   private def postTokens(req: Request[IO], name: String): IO[Response[IO]] =
-    authed(req)(s => body[CreateVaultTokenReq](req)(r => respond(svc.createToken(name, s, r))(Created(_))))
+    sessionOnly(req)(s => body[CreateVaultTokenReq](req)(r => respond(svc.createToken(name, s, r))(Created(_))))
 
   private def deleteToken(req: Request[IO], name: String, id: java.util.UUID): IO[Response[IO]] =
     authed(req)(s => respond(svc.revokeToken(name, s, id))(_ => NoContent()))
@@ -53,5 +60,13 @@ final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends Ro
   private def getAudit(req: Request[IO], name: String): IO[Response[IO]] =
     authed(req)(s =>
       okJson(svc.audit(name, s, param(req, "before").flatMap(_.toLongOption), intParam(req, "limit", 100, 500)))
+    )
+
+  private def postRotateKey(req: Request[IO], name: String): IO[Response[IO]] =
+    sessionOnly(req)(s => okJson(svc.rotateKey(name, s).map(_.map(n => Json.obj("versions" -> n.asJson)))))
+
+  private def postRotateAllKeys(req: Request[IO]): IO[Response[IO]] =
+    sessionAdmin(req)(s =>
+      svc.rotateAllKeys(s).flatMap((done, failed) => Ok(Json.obj("vaults" -> done.asJson, "failed" -> failed.asJson)))
     )
 }

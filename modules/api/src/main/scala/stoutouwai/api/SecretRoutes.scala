@@ -3,6 +3,7 @@ package stoutouwai.api
 import cats.effect.*
 import org.http4s.*
 import org.http4s.headers.`Content-Type`
+import stoutouwai.core.ErrorCode
 import stoutouwai.shared.*
 
 /**
@@ -17,6 +18,7 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
     case req @ PUT -> "api" /: "vaults" /: name /: "secrets" /: rest => putSecret(req, name, path(rest))
     case req @ DELETE -> "api" /: "vaults" /: name /: "secrets" /: rest => deleteSecret(req, name, path(rest))
     case req @ GET -> "api" /: "vaults" /: name /: "versions" /: rest => getVersions(req, name, path(rest))
+    case req @ DELETE -> "api" /: "vaults" /: name /: "versions" /: rest => deleteVersion(req, name, path(rest))
     case req @ POST -> "api" /: "vaults" /: name /: "restore" /: rest => postRestore(req, name, path(rest))
     case req @ GET -> Root / "api" / "vaults" / name / "env" => getEnv(req, name)
   }
@@ -38,14 +40,23 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
   private def getVersions(req: Request[IO], name: String, p: String): IO[Response[IO]] =
     callerOf(req)(c => okJson(svc.versions(name, c, p)))
 
+  /** 前の版を消す（?version=N. 人の金庫の管理の役割だけ）. */
+  private def deleteVersion(req: Request[IO], name: String, p: String): IO[Response[IO]] =
+    authed(req)(s =>
+      param(req, "version").flatMap(_.toIntOption) match {
+        case None => err(ErrorCode.VersionNotFound)
+        case Some(n) => respond(svc.deleteVersion(name, s, p, n))(_ => NoContent())
+      }
+    )
+
   private def postRestore(req: Request[IO], name: String, p: String): IO[Response[IO]] =
     callerOf(req)(c => body[RestoreReq](req)(r => okJson(svc.restore(name, c, p, r.version))))
 
   private def getEnv(req: Request[IO], name: String): IO[Response[IO]] =
     callerOf(req)(c =>
       respond(svc.env(name, c, param(req, "prefix").getOrElse(""), param(req, "format").getOrElse("dotenv"))) {
-        (ct, text) =>
-          val t = if ct.startsWith("application/json") then `Content-Type`(MediaType.application.json)
+        (fmt, text) =>
+          val t = if fmt.json then `Content-Type`(MediaType.application.json)
           else `Content-Type`(MediaType.text.plain, Charset.`UTF-8`)
           // 本文はそのままの文字列で返す（JSON の文字列として引用しない）
           IO.pure(Response[IO](Status.Ok).withEntity(text)(using EntityEncoder.stringEncoder).withContentType(t))

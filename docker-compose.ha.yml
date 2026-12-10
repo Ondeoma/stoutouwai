@@ -15,7 +15,6 @@ x-app: &app
     DEV_LOGIN: "true"
     BIND_HOST: 0.0.0.0
     TRUSTED_PROXIES: 172.16.0.0/12
-    APP_SECRET: ha-test-app-secret-0123456789
     MASTER_KEY: +/hQa9D3EdIrjy6+QMJ4WQe1lM1PdoiAgPL01yTtAiI=
     ADMIN_GROUPS: stoutouwai-admins
   depends_on: { db: { condition: service_healthy } }

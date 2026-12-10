@@ -45,10 +45,12 @@ def initState(props: Props) = State()
 def mounted(s: State, props: Props): Unit = {
   pageTitle(props.name)
   load(s, props)
-  // 時間が来たら隠す. 別のタブ・アプリに移ったら、すぐに全部隠す
+  // 時間が来たら隠す（表示中の値があるときだけ時刻を進める）. 別のタブ・アプリに移ったら、すぐに全部隠す
   useInterval(1000) {
-    s.now := js.Date.now()
-    if (s.shown.v.exists(_._2._2 <= s.now.v)) s.shown := s.shown.v.filter(_._2._2 > s.now.v)
+    if (s.shown.v.nonEmpty) {
+      s.now := js.Date.now()
+      if (s.shown.v.exists(_._2._2 <= s.now.v)) s.shown := s.shown.v.filter(_._2._2 > s.now.v)
+    }
   }
   useEventListener[dom.Event](dom.document, "visibilitychange") { _ =>
     if (dom.document.visibilityState == dom.VisibilityState.hidden) { s.shown := Map.empty; s.oldValue := None }
@@ -104,14 +106,26 @@ def secondsLeft(s: State, path: String) =
   computed(s.shown.v.get(path).map(x => math.max(0, math.ceil((x._2 - s.now.v) / 1000).toInt)).getOrElse(0))
 
 def reveal(s: State, props: Props, path: String): Unit =
-  Toasts.report(Api.secret(props.name, path))(v => s.shown := s.shown.v.updated(path, v.value -> (js.Date.now() + RevealMs)))
+  Toasts.report(Api.secret(props.name, path)) { v =>
+    s.now := js.Date.now()
+    s.shown := s.shown.v.updated(path, v.value -> (js.Date.now() + RevealMs))
+  }
 
 def hide(s: State, path: String): Unit = s.shown := s.shown.v - path
 
 /** 表示中ならその値を、そうでなければ取り出してコピーする. */
 def copy(s: State, props: Props, path: String): Unit = s.shown.v.get(path) match {
-  case Some((v, _)) => Dom.copy(v, s"$path の値をコピーしました")
-  case None => Toasts.report(Api.secret(props.name, path))(v => Dom.copy(v.value, s"$path の値をコピーしました"))
+  case Some((v, _)) => copySecret(v, s"$path の値")
+  case None => Toasts.report(Api.secret(props.name, path))(v => copySecret(v.value, s"$path の値"))
+}
+
+/** 値をコピーし、RevealMs たったらクリップボードを空にする（ほかのアプリに貼り付けたまま残さない）. */
+def copySecret(value: String, what: String): Unit = {
+  Dom.copy(value, s"$what をコピーしました（${(RevealMs / 1000).toInt} 秒後にクリップボードを空にします）")
+  js.timers.setTimeout(RevealMs) {
+    // タブが前面にないと書けないことがある（そのときは何もしない）
+    scala.util.Try(dom.window.navigator.clipboard.writeText("").toFuture.failed.foreach(_ => ()))
+  }
 }
 
 // ---------------------------------------------------------------- 追加・変更
@@ -167,7 +181,7 @@ def save(s: State, props: Props): Unit = if (canSave(s).v) {
 }
 
 def remove(s: State, props: Props, x: SecretDto): Unit =
-  Dialog.confirm(s"${x.path} を消しますか？ 使っているサーバー・CI は値を取り出せなくなります。（30 日たつと、版の履歴ごと完全に消えます）", "消す") {
+  Dialog.confirm(s"${x.path} を消しますか？ 使っているサーバー・CI は値を取り出せなくなります。（7 日たつと、版の履歴ごと完全に消えます）", "消す") {
     Toasts.report(Api.deleteSecret(props.name, x.path)) { _ => hide(s, x.path); Toasts.show(s"${x.path} を消しました"); reload(s, props) }
   }
 
@@ -191,6 +205,17 @@ def restore(s: State, props: Props, v: VersionDto): Unit = s.history.v.foreach {
   Dialog.confirm(s"$path を 版 ${v.version} の値に戻しますか？（その値で新しい版を作ります。今の値も履歴に残ります）", "戻す", danger = false) {
     Toasts.report(Api.restore(props.name, path, v.version)) { x =>
       Toasts.show(s"$path を 版 ${v.version} の値に戻しました（版 ${x.version}）"); s.history := None; hide(s, path); reload(s, props)
+    }
+  }
+}
+
+/** 前の版を消す（誤って入れた値・漏れた値. 金庫の管理の役割だけ）. */
+def deleteVersion(s: State, props: Props, v: VersionDto): Unit = s.history.v.foreach { path =>
+  Dialog.confirm(s"$path の 版 ${v.version} を消しますか？ 消した版の値は二度と見られず、戻せません。", "消す") {
+    Toasts.report(Api.deleteVersion(props.name, path, v.version)) { _ =>
+      Toasts.show(s"$path の 版 ${v.version} を消しました")
+      if (s.oldValue.v.exists(_._1 == v.version)) s.oldValue := None
+      Toasts.report(Api.versions(props.name, path))(s.versions := _)
     }
   }
 }
@@ -282,7 +307,7 @@ def curlEnv(props: Props) = s"curl -fsS -H \"Authorization: Bearer $$TOKEN\" \"$
         <p v-if="canWrite(s)" class="muted small">「シークレットを追加」から入れてください。パスを <code>prod/DB_PASSWORD</code> のように / で区切ると、フォルダーごとに並びます。</p>
       </div>
       <p v-if="s.loaded.v && s.secrets.v.nonEmpty && groups(s).v.isEmpty" class="empty">「{{ s.q }}」に合うシークレットはありません。</p>
-      <p class="muted small">値を表示・コピーしたこと、取り出したことは監査ログに残ります。表示した値は 30 秒たつか、別のタブに移ると隠れます。</p>
+      <p class="muted small">値を表示・コピーしたこと、取り出したことは監査ログに残ります。表示した値は 30 秒たつか、別のタブに移ると隠れます。コピーした値は 30 秒後にクリップボードから消します。</p>
     </div>
 
     <Modal v-if="s.editing.mapC(_.isDefined)" :onClose="_ => closeEdit(s)" :wide="true">
@@ -333,6 +358,7 @@ def curlEnv(props: Props) = s"curl -fsS -H \"Authorization: Bearer $$TOKEN\" \"$
               <td class="nowrap actions">
                 <button class="small" @click="showVersion(s, props, v)">表示</button>
                 <button v-if="canWrite(s).v && !v.current" class="small" @click="restore(s, props, v)">この版に戻す</button>
+                <button v-if="canAdmin(s).v && !v.current" class="small danger" @click="deleteVersion(s, props, v)">消す</button>
               </td>
             </tr>
           </tbody>
@@ -340,7 +366,7 @@ def curlEnv(props: Props) = s"curl -fsS -H \"Authorization: Bearer $$TOKEN\" \"$
       </div>
       <div v-if="s.oldValue.mapC(_.isDefined)" class="old">
         <div class="row"><span class="small muted grow">版 {{ oldVersion(s) }} の値</span>
-          <button class="small" @click='Dom.copy(oldText(s).v, s"版 ${oldVersion(s).v} の値をコピーしました")'>コピー</button>
+          <button class="small" @click='copySecret(oldText(s).v, s"版 ${oldVersion(s).v} の値")'>コピー</button>
           <button class="small" @click="s.oldValue := None">隠す</button></div>
         <code class="secret">{{ oldText(s) }}</code>
       </div>

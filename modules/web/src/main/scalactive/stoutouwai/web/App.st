@@ -29,7 +29,6 @@ def mounted(s: State): Unit = {
     case Success(me) =>
       Store.me := Some(me)
       AppNames.set(me.appNames)
-      Observe.setUser(me.id.toString)
       s.ready := true
     case Failure(_) => ()
   }
@@ -40,6 +39,8 @@ def logout(): Unit = Api.logout().onComplete(r => dom.window.location.href = r.g
 def userName = Store.me.mapC(_.map(_.name).getOrElse(""))
 def meBrief = Store.me.mapC(_.map(m => Person(m.id.toString, m.name, m.avatarUrl)))
 def showHeader = Store.me.mapC(_.isDefined)
+/** 開発用のログイン（手元・プレビュー）では、固定の親鍵で動くことがあるので、本物の値を入れないよう知らせる. */
+def devMode = Store.config.mapC(_.exists(_.devLogin))
 </script>
 
 <template>
@@ -59,6 +60,7 @@ def showHeader = Store.me.mapC(_.isDefined)
         </div>
       </div>
     </header>
+    <div v-if="devMode" class="dev-banner" role="note">開発用・プレビューの環境です（だれでも名前だけでログインでき、親鍵も固定のことがあります）。本物のシークレットを入れないでください。</div>
     <main class="content">
       <RouterComponent v-if="s.ready" :routes="routes" :reloadOnQueryChange="false" />
     </main>
@@ -76,5 +78,6 @@ def showHeader = Store.me.mapC(_.isDefined)
 .menu { position: absolute; right: 0; top: 2.4rem; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow);
   min-width: 230px; padding: .3rem; display: flex; flex-direction: column; z-index: 200; }
 .menu-bg { position: fixed; inset: 0; z-index: 199; }
+.dev-banner { background: var(--warn); color: #fff; padding: .35rem 1rem; font-size: .85rem; text-align: center; }
 @media (max-width: 720px) { .top { padding: 0 .6rem; gap: .4rem; } }
 </style>

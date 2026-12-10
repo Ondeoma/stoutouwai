@@ -8,7 +8,6 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.headers.Authorization
 import sbirds.auth.Crypto
-import stoutouwai.auth.ApiKeys
 import stoutouwai.core.{Keyring, User}
 import stoutouwai.db.*
 
@@ -40,6 +39,22 @@ class ApiSpec extends DbSuite {
   private def call(e: Env, method: Method, path: String, key: String, body: Option[Json] = None): IO[(Status, Json)] = {
     val r0 = Request[IO](method, Uri.unsafeFromString(path))
       .putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, key)))
+    e.app.run(body.fold(r0)(r0.withEntity(_))).flatMap(r =>
+      r.bodyText.compile.string.map(s => r.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
+    )
+  }
+
+  /** Cookie のセッション（画面）で呼ぶ. */
+  private def web(e: Env,
+                  method: Method,
+                  path: String,
+                  ck: ResponseCookie,
+                  body: Option[Json] = None,
+                  extra: List[(String, String)] = Nil): IO[(Status, Json)] = {
+    val r0 = extra.foldLeft(
+      Request[IO](method, Uri.unsafeFromString(path)).addCookie(cfg.cookieName, ck.content)
+        .putHeaders("Origin" -> cfg.publicUrl)
+    )((r, h) => r.putHeaders(h))
     e.app.run(body.fold(r0)(r0.withEntity(_))).flatMap(r =>
       r.bodyText.compile.string.map(s => r.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
     )
@@ -196,23 +211,32 @@ class ApiSpec extends DbSuite {
     for {
       u <- newUser(e.users, "トークンを作る人")
       k <- key(e, u)
+      ck <- e.sess.issue(u)
       _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
       _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> other.asJson)))
       _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", k, Some(Json.obj("value" -> "pa".asJson)))
       _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/dev/A", k, Some(Json.obj("value" -> "da".asJson)))
       _ <- call(e, Method.PUT, s"/api/vaults/$other/secrets/prod/A", k, Some(Json.obj("value" -> "oa".asJson)))
-      badPrefix <- call(
+      badPrefix <- web(
         e,
         Method.POST,
         s"/api/vaults/$v/tokens",
-        k,
+        ck,
         Some(Json.obj("name" -> "x".asJson, "pathPrefix" -> "prod".asJson, "canWrite" -> false.asJson))
       )
-      made <- call(
+      // 漏れた APIキーから、キーを失効させても残るトークンを作らせない（発行は画面のセッションだけ）
+      byKey <- call(
         e,
         Method.POST,
         s"/api/vaults/$v/tokens",
         k,
+        Some(Json.obj("name" -> "ci".asJson, "pathPrefix" -> "prod/".asJson, "canWrite" -> false.asJson))
+      )
+      made <- web(
+        e,
+        Method.POST,
+        s"/api/vaults/$v/tokens",
+        ck,
         Some(Json.obj("name" -> "ci".asJson, "pathPrefix" -> "prod/".asJson, "canWrite" -> false.asJson))
       )
       t = str(made._2, "token")
@@ -231,6 +255,7 @@ class ApiSpec extends DbSuite {
       audit <- call(e, Method.GET, s"/api/vaults/$v/audit", k)
     } yield {
       assertEquals(badPrefix._1, Status.BadRequest)
+      assertEquals(byKey._1, Status.Forbidden)
       assertEquals(made._1, Status.Created)
       assert(t.startsWith("stoutouwai_vt_"))
       assertEquals(str(read._2, "value"), "pa")
@@ -243,7 +268,15 @@ class ApiSpec extends DbSuite {
       assertEquals(membersNg._1, Status.Unauthorized)
       assert(!tokens._2.noSpaces.contains(t), "一覧にトークンの値は出さない")
       assertEquals(revoked._1, Status.Unauthorized)
-      assert(audit._2.asArray.get.exists(j => str(j, "via") == "token" && str(j, "action") == "secret.read"))
+      val log = audit._2.asArray.get
+      assert(log.exists(j => str(j, "via") == "token" && str(j, "action") == "secret.read"))
+      // 断った操作（接頭辞の外・書き込み・管理）も残る
+      val denied = log.filter(j => str(j, "action") == "access.denied")
+      assert(denied.exists(j => j.hcursor.get[String]("target") == Right("dev/A")), denied.toString)
+      assert(denied.size >= 3, denied.toString)
+      // まとめて取り出したときは、取り出したパスも残る（値は残さない）
+      val exported = log.find(j => str(j, "action") == "secret.export").get
+      assertEquals(exported.hcursor.downField("detail").get[List[String]]("paths"), Right(List("prod/A")))
     }
   }
 
@@ -263,11 +296,28 @@ class ApiSpec extends DbSuite {
       vault <- new VaultStore(xa).findVault(v)
       onlyNew <- call(env(xa, new Keyring(Array.fill(32)(4.toByte), Nil)), Method.GET, s"/api/vaults/$v/secrets/A", k)
       onlyOld <- call(env(xa, old), Method.GET, s"/api/vaults/$v/secrets/A", k)
+      // 親鍵が漏れたときに備え、金庫の鍵（DEK）そのものを作り直す. 前の DEK では読めなくなる
+      e3 = env(xa, new Keyring(Array.fill(32)(4.toByte), Nil))
+      ck <- e3.sess.issue(u)
+      _ <- call(e3, Method.PUT, s"/api/vaults/$v/secrets/A", k, Some(Json.obj("value" -> "after".asJson)))
+      rotateByKey <- call(e3, Method.POST, s"/api/vaults/$v/rotate-key", k)
+      rotated <- web(e3, Method.POST, s"/api/vaults/$v/rotate-key", ck)
+      vault2 <- new VaultStore(xa).findVault(v)
+      cur <- call(e3, Method.GET, s"/api/vaults/$v/secrets/A", k)
+      v1 <- call(e3, Method.GET, s"/api/vaults/$v/secrets/A?version=1", k)
+      found <- new VaultStore(xa).findSecret(vault2.get.id, "A")
+      enc <- new VaultStore(xa).versionValue(vault2.get.id, found.get._1, 2)
     } yield {
       assertEquals(str(readBefore._2, "value"), "before")
       assertEquals(vault.map(_.kekId), Some(next.currentId))
       assertEquals(str(onlyNew._2, "value"), "before")
       assertEquals(onlyOld._1, Status.InternalServerError)
+      assertEquals(rotateByKey._1, Status.Forbidden)
+      assertEquals((rotated._1, rotated._2.hcursor.get[Int]("versions")), (Status.Ok, Right(2)))
+      assertEquals((str(cur._2, "value"), str(v1._2, "value")), ("after", "before"))
+      val oldDek = next.unwrap(vault.get.id, vault.get.kekId, vault.get.dekEnc).get
+      assertEquals(Keyring.openValue(oldDek, found.get._1, 2, enc.get._2), None)
+      assert(!vault2.get.dekEnc.sameElements(vault.get.dekEnc))
     }
   }
 
@@ -286,15 +336,20 @@ class ApiSpec extends DbSuite {
         "expiresInDays" -> Int.MaxValue.asJson
       ))
       good <- post(Json.obj("name" -> "ふつう".asJson, "scopes" -> List("read").asJson, "expiresInDays" -> 365.asJson))
+      // 個人のキーは 365 日まで. 無期限（0・省略）は 90 日になる
+      tooLong <- post(Json.obj("name" -> "長い".asJson, "scopes" -> List("read").asJson, "expiresInDays" -> 366.asJson))
+      noLimit <- post(Json.obj("name" -> "無期限".asJson, "scopes" -> List("read").asJson, "expiresInDays" -> 0.asJson))
+      keys <- e.users.keys(u.id)
       // admin スコープはだれでも付けられる（金庫の管理に使う）. システム管理者の API は、システム管理者でなければ使えない
       adminScope <- post(Json.obj("name" -> "金庫の管理".asJson, "scopes" -> List("read", "admin").asJson))
       k <- key(e, u)
       sys <- call(e, Method.GET, "/api/admin/users", k)
     } yield {
       assertEquals(
-        List(long, huge, good, adminScope),
-        List(Status.BadRequest, Status.BadRequest, Status.Created, Status.Created)
+        List(long, huge, good, adminScope, tooLong, noLimit),
+        List(Status.BadRequest, Status.BadRequest, Status.Created, Status.Created, Status.BadRequest, Status.Created)
       )
+      assert(keys.forall(_.expiresAt.isDefined), keys.toString)
       assertEquals(sys._1, Status.Forbidden)
     }
   }
@@ -367,6 +422,66 @@ class ApiSpec extends DbSuite {
       assert(puts.forall(_._1 == Status.Ok), puts.map(_._1).toString)
       assertEquals(puts.flatMap(_._2.hcursor.get[Int]("version").toOption).sorted, (1 to 6).toList)
       assertEquals(list._2.asArray.map(_.size), Some(6))
+    }
+  }
+
+  withDb("Authorization があれば、有効なキーでない限り Cookie のセッションに落ちない") { xa =>
+    val e = env(xa)
+    for {
+      u <- newUser(e.users, "両方送る人")
+      ck <- e.sess.issue(u)
+      cookieOnly <- web(e, Method.GET, "/api/me", ck)
+      junk <- web(e, Method.GET, "/api/me", ck, extra = List("Authorization" -> "Bearer stoutouwai_vt_xxxxxxxx"))
+      basic <- web(e, Method.GET, "/api/me", ck, extra = List("Authorization" -> "Basic dTpw"))
+      // 更新の要求も、Origin を確かめずに Cookie で通ることはない
+      post <- web(
+        e,
+        Method.POST,
+        "/api/vaults",
+        ck,
+        Some(Json.obj("name" -> "x-auth".asJson)),
+        List("Authorization" -> "Bearer nope", "Origin" -> "https://evil.example")
+      )
+    } yield {
+      assertEquals(cookieOnly._1, Status.Ok)
+      assertEquals(junk._1, Status.Unauthorized)
+      assertEquals(basic._1, Status.Unauthorized)
+      assertEquals(post._1, Status.Unauthorized)
+    }
+  }
+
+  withDb("前の版を消す: 金庫の管理の役割の人だけ. 今の版は消せない") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    for {
+      a <- newUser(e.users, "管理する人")
+      b <- newUser(e.users, "書く人")
+      ka <- key(e, a)
+      kb <- key(e, b)
+      _ <- call(e, Method.POST, "/api/vaults", ka, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/members",
+        ka,
+        Some(Json.obj("members" -> Json.arr(
+          Json.obj("userId" -> a.id.asJson, "role" -> "admin".asJson),
+          Json.obj("userId" -> b.id.asJson, "role" -> "write".asJson)
+        )))
+      )
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/K", ka, Some(Json.obj("value" -> "leaked".asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/K", ka, Some(Json.obj("value" -> "new".asJson)))
+      byWriter <- call(e, Method.DELETE, s"/api/vaults/$v/versions/K?version=1", kb)
+      current <- call(e, Method.DELETE, s"/api/vaults/$v/versions/K?version=2", ka)
+      ok <- call(e, Method.DELETE, s"/api/vaults/$v/versions/K?version=1", ka)
+      gone <- call(e, Method.GET, s"/api/vaults/$v/secrets/K?version=1", ka)
+      cur <- call(e, Method.GET, s"/api/vaults/$v/secrets/K", ka)
+    } yield {
+      assertEquals(byWriter._1, Status.Forbidden)
+      assertEquals(current._1, Status.BadRequest)
+      assertEquals(ok._1, Status.NoContent)
+      assertEquals(gone._1, Status.NotFound)
+      assertEquals(str(cur._2, "value"), "new")
     }
   }
 }

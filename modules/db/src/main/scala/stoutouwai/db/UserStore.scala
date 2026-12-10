@@ -119,7 +119,6 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[(User, List[UUID], List[String])].option.map(_.map(withGroups))
   )
 
-  /** セッションがまだ有効か（ユーザーが無効にされていないか）だけを確かめる（開いたままの SSE の確認用。グループは読まない）。 */
   /** セッションの id_token（OIDC でログインしたとき）. */
   def sessionIdToken(hash: Array[Byte]): IO[Option[String]] =
     tx(sql"select id_token from session where token_hash = $hash".query[Option[String]].option.map(_.flatten))
@@ -167,12 +166,17 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     )
   )
 
-  /** 有効なキー（ユーザー・グループ・キーの ID・スコープ）。最終使用日時は1分単位で記録する。 */
-  def findKey(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group], UUID, List[String])]] =
+  /**
+   * 有効なキー（ユーザー・グループ・キーの ID・スコープ）。最終使用日時は1分単位で記録する。
+   * 人（サービスアカウントでない）のキーは、持ち主が idleDays 日以内に IdP からログインしているときだけ使える
+   * （IdP で外された人・グループの変更を、ログインしないままキーで使い続けさせない. 0 なら確かめない）。
+   */
+  def findKey(hash: Array[Byte], now: Instant, idleDays: Int = 0): IO[Option[(User, List[Group], UUID, List[String])]] =
     tx(
       (fr"select k.id, k.scopes," ++ userWithGroups ++
         fr"""from api_key k join app_user u on u.id = k.user_id
-      where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled""")
+      where k.key_hash = $hash and k.revoked_at is null and (k.expires_at is null or k.expires_at > $now) and not u.disabled
+        and ($idleDays <= 0 or u.service or u.last_login_at > $now - make_interval(days => $idleDays))""")
         .query[(UUID, List[String], User, List[UUID], List[String])].option.flatMap {
           case None => none.pure[ConnectionIO]
           case Some((kid, scopes, u, gids, gnames)) =>

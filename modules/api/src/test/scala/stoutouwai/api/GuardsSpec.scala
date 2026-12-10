@@ -64,7 +64,12 @@ class GuardsSpec extends CatsEffectSuite {
 
   test("回数の制限: ログインの入口は IP ごとに1分あたりの上限まで、ログインした人の API には掛けない") {
     val clock = IO.pure(10.minutes)
-    val app = RateLimits(ok, RateLimitConfig(authPerMinute = 2, publicPerMinute = 100), clock).orNotFound
+    val app = RateLimit.standard(
+      ok,
+      RateLimitConfig(authPerMinute = 2, publicPerMinute = 100),
+      stoutouwai.core.ErrorCode.TooManyRequests,
+      clock
+    )().orNotFound
     for {
       login <- List.fill(3)(app.run(from("203.0.113.7", Method.GET, uri"/auth/login"))).sequence
       other <- app.run(from("203.0.113.8", Method.GET, uri"/auth/login"))
@@ -86,18 +91,18 @@ class GuardsSpec extends CatsEffectSuite {
     assertEquals(RateLimit.clientKey(req("203.0.113.5", "198.51.100.9"), proxy), Some("203.0.113.5"))
   }
 
-  test("画面の CSP: index.html のインラインのスクリプトはハッシュで許し、RUM のオリジンを足す") {
+  test("画面の CSP: index.html のインラインのスクリプトはハッシュで許し、別のオリジンのスクリプトは許さない") {
     val html =
       "<html><head><script>var t = 1</script><script type=\"module\" src=\"/assets/a.js\"></script></head></html>"
     val hash = java.util.Base64.getEncoder.encodeToString(
       java.security.MessageDigest.getInstance("SHA-256").digest("var t = 1".getBytes("UTF-8"))
     )
-    val page = Guards.pageCsp(html, Some("https://rum.example.com"))
-    assert(page.contains(s"script-src 'self' 'sha256-$hash' https://rum.example.com;"), page)
-    assert(page.contains("connect-src 'self' https://rum.example.com;"), page)
+    val page = Guards.pageCsp(html)
+    assert(page.contains(s"script-src 'self' 'sha256-$hash';"), page)
+    assert(page.contains("connect-src 'self'"), page)
     assert(page.contains("frame-ancestors 'none'") && !page.contains("unsafe-eval"), page)
     // ヘッダーのロゴは IdP のオリジンから（http の開発環境でも出す）
-    val dev = Guards.pageCsp(html, None, Some("http://localhost:8080/realms/x"))
+    val dev = Guards.pageCsp(html, Some("http://localhost:8080/realms/x"))
     assert(dev.contains("img-src 'self' data: blob: https: http://localhost:8080;"), dev)
   }
 

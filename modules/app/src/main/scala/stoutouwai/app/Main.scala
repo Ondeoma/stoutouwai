@@ -13,7 +13,7 @@ import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stoutouwai.core.{ErrorCode, Keyring}
 import sbirds.http.{Errors, Health, Spa}
 import stoutouwai.db.*
-import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
+import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, Telemetry}
 
 import scala.concurrent.duration.*
 
@@ -67,13 +67,12 @@ object Main extends IOApp.Simple {
             new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
             new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new VaultRoutes(svc, sess).routes <+>
-            new SecretRoutes(svc, sess).routes <+>
-            RumRoutes.routes
+            new SecretRoutes(svc, sess).routes
         all <-
           Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(rest)(rest <+>
             _))
         httpApp <- HttpTelemetry(
-          Guards.recovered(Guards(RateLimits(all, cfg.api.rateLimit), cfg.api).orNotFound),
+          Guards.recovered(Guards(rateLimited(all, cfg.api), cfg.api).orNotFound),
           List("/api", "/auth"),
           sbirds.http.RateLimit.clientIp(_, cfg.api.rateLimit.trustedProxies)
         )
@@ -133,14 +132,22 @@ object Main extends IOApp.Simple {
       sbirds.observe.Log.println("[stoutouwai] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")
     ) *> sbirds.observe.Log.println(s"[stoutouwai] 親鍵の指紋: ${cfg.keyring.currentId}")
 
-  /** 期限切れのセッション・消した金庫とシークレット（30日後）・監査ログ（2年後）を消し、金庫の鍵を今の親鍵にそろえる（1ノードだけ）。 */
+  /** IP ごとの回数の制限（ログインの入口など. 数え方は sbirds-lib の RateLimit.standard. ログインした人の API には掛けない）。 */
+  def rateLimited(routes: HttpRoutes[IO], cfg: ApiConfig): HttpRoutes[IO] =
+    sbirds.http.RateLimit.standard(routes, cfg.rateLimit, ErrorCode.TooManyRequests)()
+
+  /** 消したものを残す日数（誤って消したときに DB から戻せるよう. 漏れた値を早く消すため短めにする）。 */
+  private val PurgeDays = 7
+
+  /** 期限切れのセッション・消した金庫とシークレット（7日後）・監査ログ（2年後）を消し、金庫の鍵を今の親鍵にそろえる（1ノードだけ）。 */
   private def purgeLoop(users: UserStore,
                         vaults: VaultStore,
                         activity: ActivityStore,
                         lock: JobLock,
                         svc: VaultService): IO[Unit] =
     Periodic.run(10.minutes, 1.hour, ErrorCode.PurgeFailed)(lock.exclusive("purge", 50.minutes)(
-      IO.realTimeInstant.flatMap(users.purgeExpired) *> vaults.purgeDeleted(30).void *> activity.purgeAudit(730).void
+      IO.realTimeInstant.flatMap(users.purgeExpired) *> vaults.purgeDeleted(PurgeDays).void *>
+        activity.purgeAudit(730).void
     ) *>
       // 親鍵の入れ替えの途中（古い設定のノードが残っている間）に作られた金庫の鍵も、後から今の親鍵で暗号化し直す
       rewrap(svc, lock))
@@ -148,7 +155,7 @@ object Main extends IOApp.Simple {
   /** ビルド済みの画面の配信。存在しないパスは index.html（SPA）。CSP は index.html の中身（インラインのスクリプトのハッシュ）から起動時に作る。 */
   private def spa(dir: String, idp: Option[String], names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { html =>
-      val csp = Guards.pageCsp(html, RumRoutes.origin, idp)
+      val csp = Guards.pageCsp(html, idp)
       Spa.routes(
         dir,
         Spa.startsWith("api", "auth"),

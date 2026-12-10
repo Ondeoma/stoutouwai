@@ -11,7 +11,6 @@ import stoutouwai.db.*
 import stoutouwai.shared.*
 
 import java.nio.charset.StandardCharsets.UTF_8
-import java.time.Instant
 import java.util.UUID
 
 /**
@@ -25,6 +24,14 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
   private def fail[A](c: ErrorCode): R[A] = EitherT.leftT(AppError(c, None))
   private def lift[A](io: IO[A]): R[A] = EitherT.liftF(io)
   private def check(ok: Boolean, c: ErrorCode): R[Unit] = if ok then EitherT.rightT(()) else fail(c)
+  private def fromEither[A](e: Either[ErrorCode, A]): R[A] = EitherT.fromEither[IO](e.left.map(AppError(_, None)))
+
+  /** ストアが AppError（上限・復号できない など）で失敗したら、その応答にする. */
+  private def attempt[A](io: IO[A]): R[A] = EitherT(io.attempt.flatMap {
+    case Left(e: AppError) => IO.pure(Left(e))
+    case Left(e) => IO.raiseError(e)
+    case Right(a) => IO.pure(Right(a))
+  })
 
   private def audit(c: Caller, v: Vault, action: String, target: Option[String], detail: Json = Json.obj()): R[Unit] =
     lift(activity.audit(c.userId, c.via, action, target, detail.deepMerge(tokenDetail(c)), Some(v.id)))
@@ -38,45 +45,42 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
 
   /**
    * 金庫を開き、呼び出し元の役割が need 以上かを確かめる. 役割が無ければ、金庫があることも知らせない（VaultNotFound）.
-   * 人の APIキーで管理の操作をするには admin スコープも要る. アクセストークンは管理の操作はできない.
+   * 人の APIキーで管理の操作をするには admin スコープも要る. アクセストークンは管理の操作はできず、within（パスか接頭辞）が
+   * トークンの接頭辞の下でなければ断る.
+   * 断ったときは監査ログ（access.denied）に残す（金庫の管理者が、探りを入れられたことに気づけるように）.
    */
-  private def open(name: String, c: Caller, need: String): R[(Vault, String)] =
-    for {
-      v <- EitherT.fromOptionF(store.findVault(name), AppError(ErrorCode.VaultNotFound, None))
-      role <- c match {
-        case Caller.Person(s) =>
-          for {
-            rs <- lift(store.roles(v.id, s.user.id))
-            role <-
-              EitherT.fromOption[IO](Secrets.effectiveRole(rs, s.isAdmin), AppError(ErrorCode.VaultNotFound, None))
-            _ <- check(VaultRole.atLeast(role, need), ErrorCode.VaultForbidden)
-            _ <- check(need != VaultRole.Admin || adminScope(s), ErrorCode.VaultForbidden)
-          } yield role
-        case Caller.Token(t) =>
-          for {
-            _ <- check(t.vaultId == v.id, ErrorCode.VaultNotFound)
-            _ <- check(need != VaultRole.Admin, ErrorCode.TokenNotAllowed)
-            role = if t.canWrite then VaultRole.Write else VaultRole.Read
-            _ <- check(VaultRole.atLeast(role, need), ErrorCode.VaultForbidden)
-          } yield role
-      }
-    } yield (v, role)
+  private def open(name: String, c: Caller, need: String, within: Option[String] = None): R[(Vault, String)] =
+    lift(store.findVault(name)).flatMap {
+      case None => denied(c, None, name, need, ErrorCode.VaultNotFound)
+      case Some(v) =>
+        val roles = c match {
+          case Caller.Person(s) => store.roles(v.id, s.user.id)
+          case Caller.Token(_) => IO.pure(Nil)
+        }
+        lift(roles).flatMap(rs =>
+          VaultService.decide(c, v.id, rs, need, within) match {
+            case Right(role) => EitherT.rightT((v, role))
+            case Left(code) => denied(c, Some(v), name, need, code, within)
+          }
+        )
+    }
 
-  private def adminScope(s: AuthSession): Boolean = s.via match {
-    case AuthVia.ApiKey(_, scopes) => scopes.contains(Scope.Admin)
-    case _ => true
+  private def denied[A](c: Caller,
+                        v: Option[Vault],
+                        name: String,
+                        need: String,
+                        code: ErrorCode,
+                        within: Option[String] = None): R[A] = {
+    val detail = Json.obj("vault" -> name.asJson, "need" -> need.asJson, "code" -> code.code.asJson)
+      .deepMerge(within.fold(Json.obj())(p => Json.obj("path" -> p.asJson))).deepMerge(tokenDetail(c))
+    lift(activity.audit(c.userId, c.via, "access.denied", within.orElse(Some(name)), detail, v.map(_.id))) *> fail(code)
   }
 
-  /** パスの形と、アクセストークンならその接頭辞の下かを確かめる. */
-  private def checkPath(c: Caller, path: String): R[Unit] =
-    check(Rules.secretPath(path), ErrorCode.SecretPathInvalid) *>
-      (c match {
-        case Caller.Token(t) => check(t.allows(path), ErrorCode.TokenPathDenied)
-        case _ => EitherT.rightT(())
-      })
+  /** パスの形を確かめる（トークンの接頭辞は open で確かめる）. */
+  private def checkPath(path: String): R[Unit] = check(Rules.secretPath(path), ErrorCode.SecretPathInvalid)
 
-  private def dek(v: Vault): R[Array[Byte]] =
-    EitherT.fromOption[IO](keys.unwrap(v.id, v.kekId, v.dekEnc), AppError(ErrorCode.SecretDecryptFailed, None))
+  private def dek(v: Vault, k: VaultKey): R[Array[Byte]] =
+    EitherT.fromOption[IO](keys.unwrap(v.id, k), AppError(ErrorCode.SecretDecryptFailed, None))
 
   private def secret(v: Vault, path: String): R[(UUID, Int, String)] =
     EitherT.fromOptionF(store.findSecret(v.id, path), AppError(ErrorCode.SecretNotFound, None))
@@ -85,19 +89,23 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
    * 1 つのシークレットの情報（値は含まない）. written は今書いた版（同時にほかの書き込みがあっても、応答は自分の書いた版にする）.
    */
   private def secretDto(v: Vault, path: String, written: Option[Int] = None): R[SecretDto] =
-    EitherT.fromOptionF(store.secrets(v.id, path).map(_.find(_.path == path)), AppError(ErrorCode.SecretNotFound, None))
+    EitherT.fromOptionF(store.secret(v.id, path), AppError(ErrorCode.SecretNotFound, None))
       .map(d => written.fold(d)(w => d.copy(version = w)))
 
   /** 値を復号する. */
   private def decrypt(k: Array[Byte], id: UUID, ver: Int, enc: Array[Byte]): R[String] =
     EitherT.fromOption[IO](Keyring.openValue(k, id, ver, enc), AppError(ErrorCode.SecretDecryptFailed, None))
 
+  /** 書き込みの暗号化（金庫の行をロックして読んだ鍵で暗号化する）. */
+  private def sealWith(v: Vault, value: String)(k: VaultKey, id: UUID, ver: Int): Option[Array[Byte]] =
+    keys.unwrap(v.id, k).map(Keyring.sealValue(_, id, ver, value))
+
   // ---------------------------------------------------------------- 金庫
 
   /** 自分が使える金庫の一覧（システム管理者はすべて）. */
   def list(s: AuthSession): IO[List[VaultDto]] =
     store.listWithRoles(s.user.id, s.isAdmin).map(_.flatMap((d, rs) =>
-      Secrets.effectiveRole(rs, s.isAdmin).map(r => d.copy(role = r))
+      VaultRole.effective(rs, s.isAdmin).map(r => d.copy(role = r))
     ))
 
   def create(s: AuthSession, r: CreateVaultReq): Res[VaultDto] = (for {
@@ -107,27 +115,25 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     _ <- check(desc.length <= Rules.MaxDescription, ErrorCode.DescriptionTooLong)
     id = UUID.randomUUID()
     v = Vault(id, name, desc, keys.newDek(id), keys.currentId)
-    ok <- lift(store.createVault(v, s.user.id))
-    _ <- check(ok, ErrorCode.VaultNameTaken)
+    _ <- EitherT(store.createVault(v, s.user.id)).leftMap(AppError(_, None))
     _ <- audit(Caller.Person(s), v, "vault.create", Some(name))
-    d <- get(name, Caller.Person(s))
+    d <- dto(v, VaultRole.Admin)
   } yield d).value
 
-  def get(name: String, c: Caller): R[VaultDto] = for {
-    (v, role) <- open(name, c, VaultRole.Read)
-    n <- lift(store.secretCount(v.id))
-    (ca, ua) <- lift(store.times(v.id))
-  } yield VaultDto(v.id, v.name, v.description, role, n, ca, ua)
+  private def dto(v: Vault, role: String): R[VaultDto] =
+    lift(store.summary(v.id)).map((n, ca, ua) => VaultDto(v.id, v.name, v.description, role, n, ca, ua))
+
+  def get(name: String, c: Caller): R[VaultDto] = open(name, c, VaultRole.Read).flatMap(dto)
 
   def info(name: String, s: AuthSession): Res[VaultDto] = get(name, Caller.Person(s)).value
 
   def update(name: String, s: AuthSession, r: UpdateVaultReq): Res[VaultDto] = (for {
-    (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
+    (v, role) <- open(name, Caller.Person(s), VaultRole.Admin)
     d = r.description.trim
     _ <- check(d.length <= Rules.MaxDescription, ErrorCode.DescriptionTooLong)
     _ <- lift(store.updateDescription(v.id, d))
     _ <- audit(Caller.Person(s), v, "vault.update", Some(name))
-    dto <- get(name, Caller.Person(s))
+    dto <- dto(v.copy(description = d), role)
   } yield dto).value
 
   def delete(name: String, s: AuthSession, confirm: Option[String]): Res[Unit] = (for {
@@ -179,20 +185,20 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
 
   /** 値を取り出す（version を省くと今の版）. */
   def read(name: String, c: Caller, path: String, version: Option[Int]): Res[SecretValueDto] = (for {
-    _ <- checkPath(c, path)
-    (v, _) <- open(name, c, VaultRole.Read)
+    _ <- checkPath(path)
+    (v, _) <- open(name, c, VaultRole.Read, Some(path))
     (id, cur, _) <- secret(v, path)
     ver = version.getOrElse(cur)
-    enc <- EitherT.fromOptionF(store.versionValue(id, ver), AppError(ErrorCode.VersionNotFound, None))
-    k <- dek(v)
+    (key, enc) <- EitherT.fromOptionF(store.versionValue(v.id, id, ver), AppError(ErrorCode.VersionNotFound, None))
+    k <- dek(v, key)
     value <- decrypt(k, id, ver, enc)
     _ <- audit(c, v, "secret.read", Some(path), Json.obj("version" -> ver.asJson))
   } yield SecretValueDto(path, ver, value)).value
 
   /** 作る・値を変える（新しい版）. 値の指定が無ければ説明だけを変える. */
   def put(name: String, c: Caller, path: String, r: PutSecretReq): Res[SecretDto] = (for {
-    _ <- checkPath(c, path)
-    (v, _) <- open(name, c, VaultRole.Write)
+    _ <- checkPath(path)
+    (v, _) <- open(name, c, VaultRole.Write, Some(path))
     _ <- check(!(r.value.isDefined && r.generate.isDefined), ErrorCode.SecretValueBoth)
     desc = r.description.map(_.trim)
     _ <- check(desc.forall(_.length <= Rules.MaxDescription), ErrorCode.DescriptionTooLong)
@@ -205,9 +211,7 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     written <- value match {
       case Some(x) =>
         for {
-          k <- dek(v)
-          (ver, created) <-
-            lift(store.writeVersion(v.id, path, desc, c.label, (id, n) => Keyring.sealValue(k, id, n, x)))
+          (ver, created) <- attempt(store.writeVersion(v.id, path, desc, c.label, sealWith(v, x)))
           _ <- audit(
             c,
             v,
@@ -230,53 +234,60 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
   } yield dto).value
 
   def remove(name: String, c: Caller, path: String): Res[Unit] = (for {
-    _ <- checkPath(c, path)
-    (v, _) <- open(name, c, VaultRole.Write)
+    _ <- checkPath(path)
+    (v, _) <- open(name, c, VaultRole.Write, Some(path))
     (id, _, _) <- secret(v, path)
     _ <- lift(store.deleteSecret(id))
     _ <- audit(c, v, "secret.delete", Some(path))
   } yield ()).value
 
   def versions(name: String, c: Caller, path: String): Res[List[VersionDto]] = (for {
-    _ <- checkPath(c, path)
-    (v, _) <- open(name, c, VaultRole.Read)
+    _ <- checkPath(path)
+    (v, _) <- open(name, c, VaultRole.Read, Some(path))
     (id, _, _) <- secret(v, path)
     vs <- lift(store.versions(id))
   } yield vs).value
 
   /** 前の版の値で、新しい版を作る. */
   def restore(name: String, c: Caller, path: String, version: Int): Res[SecretDto] = (for {
-    _ <- checkPath(c, path)
-    (v, _) <- open(name, c, VaultRole.Write)
+    _ <- checkPath(path)
+    (v, _) <- open(name, c, VaultRole.Write, Some(path))
     (id, _, _) <- secret(v, path)
-    enc <- EitherT.fromOptionF(store.versionValue(id, version), AppError(ErrorCode.VersionNotFound, None))
-    k <- dek(v)
+    (key, enc) <- EitherT.fromOptionF(store.versionValue(v.id, id, version), AppError(ErrorCode.VersionNotFound, None))
+    k <- dek(v, key)
     value <- decrypt(k, id, version, enc)
-    (ver, _) <- lift(store.writeVersion(v.id, path, None, c.label, (sid, n) => Keyring.sealValue(k, sid, n, value)))
+    (ver, _) <- attempt(store.writeVersion(v.id, path, None, c.label, sealWith(v, value)))
     _ <- audit(c, v, "secret.restore", Some(path), Json.obj("from" -> version.asJson, "version" -> ver.asJson))
     dto <- secretDto(v, path, Some(ver))
   } yield dto).value
 
-  /** 接頭辞の下をまとめて取り出す. 戻り値は (Content-Type, 本文). */
-  def env(name: String, c: Caller, prefix: String, format: String): Res[(String, String)] = (for {
+  /** 前の版を消す（誤って入れた値・漏れた値を消す. 金庫の管理の役割の人だけ）. 今の版は消せない. */
+  def deleteVersion(name: String, s: AuthSession, path: String, version: Int): Res[Unit] = (for {
+    _ <- checkPath(path)
+    (v, _) <- open(name, Caller.Person(s), VaultRole.Admin, Some(path))
+    (id, _, _) <- secret(v, path)
+    _ <- EitherT(store.deleteVersion(id, version)).leftMap(AppError(_, None))
+    _ <- audit(Caller.Person(s), v, "secret.version_delete", Some(path), Json.obj("version" -> version.asJson))
+  } yield ()).value
+
+  /** 接頭辞の下をまとめて取り出す. 戻り値は (形式, 本文). */
+  def env(name: String, c: Caller, prefix: String, format: String): Res[(EnvFormat, String)] = (for {
     _ <- check(Rules.pathPrefix(prefix), ErrorCode.PrefixInvalid)
-    _ <- check(List("dotenv", "systemd", "shell", "json").contains(format), ErrorCode.EnvFormatInvalid)
-    _ <- c match {
-      case Caller.Token(t) => check(prefix.startsWith(t.pathPrefix), ErrorCode.TokenPathDenied)
-      case _ => EitherT.rightT[IO, AppError](())
-    }
-    (v, _) <- open(name, c, VaultRole.Read)
-    rows <- lift(store.currentValues(v.id, prefix))
-    k <- dek(v)
+    fmt <- EitherT.fromOption[IO](EnvFormat.parse(format), AppError(ErrorCode.EnvFormatInvalid, None))
+    (v, _) <- open(name, c, VaultRole.Read, Some(prefix))
+    (key, rows) <- lift(store.currentValues(v.id, prefix))
+    k <- dek(v, key)
     plain <- rows.traverse((p, id, ver, enc) => decrypt(k, id, ver, enc).map(p -> _))
-    entries <- EitherT.fromEither[IO](Secrets.envEntries(prefix, plain).left.map(AppError(_, None)))
-    _ <- audit(c, v, "secret.export", Some(prefix), Json.obj("count" -> entries.size.asJson, "format" -> format.asJson))
-  } yield format match {
-    case "json" => "application/json" -> Json.obj(entries.map((k, x) => k -> x.asJson)*).noSpaces
-    case "shell" => "text/plain; charset=utf-8" -> Secrets.shell(entries)
-    case "systemd" => "text/plain; charset=utf-8" -> Secrets.systemd(entries)
-    case _ => "text/plain; charset=utf-8" -> Secrets.dotenv(entries)
-  }).value
+    entries <- fromEither(Secrets.envEntries(prefix, plain))
+    // 後からシークレットを足す・消しても、そのとき何を取り出したかが分かるよう、パスも残す（値は残さない）
+    _ <- audit(
+      c,
+      v,
+      "secret.export",
+      Some(prefix),
+      Json.obj("count" -> entries.size.asJson, "format" -> fmt.name.asJson, "paths" -> rows.map(_._1).asJson)
+    )
+  } yield fmt -> fmt.render(entries)).value
 
   // ---------------------------------------------------------------- アクセストークン
 
@@ -289,14 +300,11 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
     tname = r.name.trim
     prefix = r.pathPrefix.getOrElse("").trim
-    _ <- check(tname.nonEmpty, ErrorCode.NameRequired)
-    _ <- check(tname.length <= 100, ErrorCode.NameTooLong)
+    _ <- Checks.nameAndExpiry(tname, r.expiresInDays).fold(EitherT.rightT[IO, AppError](()))(fail)
     _ <- check(Rules.pathPrefix(prefix), ErrorCode.PrefixInvalid)
-    _ <- check(r.expiresInDays.forall(d => d >= 0 && d <= 3650), ErrorCode.ApiKeyExpiryTooLong)
     n <- lift(store.tokenCount(v.id))
     _ <- check(n < 100, ErrorCode.TokenTooMany)
-    (token, shown) = stoutouwai.auth.VaultTokens.generate()
-    exp = r.expiresInDays.filter(_ > 0).map(d => Instant.now().plusSeconds(d.toLong * 86400))
+    (token, shown) = VaultTokens.generate()
     info <- lift(store.createToken(
       v.id,
       tname,
@@ -305,7 +313,7 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
       prefix,
       r.canWrite,
       s.user.id,
-      exp
+      Checks.expiresAt(r.expiresInDays)
     ))
     _ <- audit(
       Caller.Person(s),
@@ -318,10 +326,8 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
 
   def revokeToken(name: String, s: AuthSession, id: UUID): Res[Unit] = (for {
     (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
-    t <- EitherT.fromOptionF(store.tokens(v.id).map(_.find(_.id == id)), AppError(ErrorCode.TokenNotFound, None))
-    ok <- lift(store.revokeToken(v.id, id))
-    _ <- check(ok, ErrorCode.TokenNotFound)
-    _ <- audit(Caller.Person(s), v, "token.revoke", Some(id.toString), Json.obj("name" -> t.name.asJson))
+    tname <- EitherT.fromOptionF(store.revokeToken(v.id, id), AppError(ErrorCode.TokenNotFound, None))
+    _ <- audit(Caller.Person(s), v, "token.revoke", Some(id.toString), Json.obj("name" -> tname.asJson))
   } yield ()).value
 
   def audit(name: String, s: AuthSession, before: Option[Long], limit: Int): Res[List[AuditDto]] = (for {
@@ -329,7 +335,35 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     log <- lift(activity.auditLog(before, None, limit, Some(v.id)))
   } yield log).value
 
-  // ---------------------------------------------------------------- 親鍵の入れ替え
+  // ---------------------------------------------------------------- 鍵の作り直し・親鍵の入れ替え
+
+  /**
+   * 金庫の鍵（DEK）を作り直し、すべての版を新しい鍵で暗号化し直す（金庫の管理の役割の人）.
+   * 親鍵が漏れたときは、親鍵を入れ替えた後にこれを行う（前の親鍵と DB の写しから取り出せる前の DEK を使えなくする）.
+   */
+  def rotateKey(name: String, s: AuthSession): Res[Int] = (for {
+    (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
+    n <- attempt(store.rotateDek(v.id)(keys.rotateDek(v.id, _)))
+    _ <- audit(Caller.Person(s), v, "vault.rotate_key", Some(name), Json.obj("versions" -> n.asJson))
+  } yield n).value
+
+  /** すべての金庫（消したものも）の鍵を作り直す（システム管理者）. 戻り値は (作り直した金庫の数, 失敗した数). */
+  def rotateAllKeys(s: AuthSession): IO[(Int, Int)] =
+    store.allDeks.flatMap(_.foldLeftM((0, 0)) {
+      case ((done, failed), (id, _, _)) =>
+        store.rotateDek(id)(keys.rotateDek(id, _)).attempt.map {
+          case Right(_) => (done + 1, failed)
+          case Left(_) => (done, failed + 1)
+        }
+    }).flatTap((done, failed) =>
+      activity.audit(
+        Some(s.user.id),
+        s.viaString,
+        "vault.rotate_key",
+        Some("*"),
+        Json.obj("vaults" -> done.asJson, "failed" -> failed.asJson)
+      )
+    )
 
   /** 前の親鍵で暗号化した金庫の鍵を、今の親鍵で暗号化し直す. 知らない親鍵のものは数えて返す（設定の漏れに気づけるように）. */
   def rewrapAll: IO[(Int, Int)] =
@@ -344,4 +378,33 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
             case None => IO.pure((done, unknown + 1))
           }
     })
+}
+
+object VaultService {
+
+  /**
+   * 呼び出し元の役割を決める（純粋な判定）. rs は人に与えた役割（本人とグループ）. 断るならそのコード.
+   * 人: 役割が無ければ VaultNotFound（金庫があることを知らせない）、足りなければ VaultForbidden、APIキーで管理には admin スコープ.
+   * トークン: ほかの金庫なら VaultNotFound、管理の操作は TokenNotAllowed、within が接頭辞の外なら TokenPathDenied.
+   */
+  def decide(c: Caller,
+             vaultId: UUID,
+             rs: List[String],
+             need: String,
+             within: Option[String]): Either[ErrorCode, String] = c match {
+    case Caller.Person(s) =>
+      for {
+        role <- VaultRole.effective(rs, s.isAdmin).toRight(ErrorCode.VaultNotFound)
+        _ <- Either.cond(VaultRole.atLeast(role, need), (), ErrorCode.VaultForbidden)
+        _ <- Either.cond(need != VaultRole.Admin || s.hasAdminScope, (), ErrorCode.VaultForbidden)
+      } yield role
+    case Caller.Token(t) =>
+      val role = if t.canWrite then VaultRole.Write else VaultRole.Read
+      for {
+        _ <- Either.cond(t.vaultId == vaultId, (), ErrorCode.VaultNotFound)
+        _ <- Either.cond(need != VaultRole.Admin, (), ErrorCode.TokenNotAllowed)
+        _ <- Either.cond(VaultRole.atLeast(role, need), (), ErrorCode.VaultForbidden)
+        _ <- Either.cond(within.forall(t.allows), (), ErrorCode.TokenPathDenied)
+      } yield role
+  }
 }

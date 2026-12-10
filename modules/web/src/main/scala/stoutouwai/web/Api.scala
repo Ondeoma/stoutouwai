@@ -53,6 +53,9 @@ object Api extends sbirds.web.ApiBase {
   def deleteSecret(name: String, path: String): Future[Unit] = delete(v(name) + "/secrets/" + p(path))
   def versions(name: String, path: String): Future[List[VersionDto]] =
     get[List[VersionDto]](v(name) + "/versions/" + p(path))
+  def deleteVersion(name: String, path: String, version: Int): Future[Unit] =
+    delete(v(name) + "/versions/" + p(path) + query("version" -> Some(version.toString)))
+  def rotateKey(name: String): Future[Json] = post[Json](v(name) + "/rotate-key")
   def restore(name: String, path: String, version: Int): Future[SecretDto] =
     post[SecretDto](v(name) + "/restore/" + p(path), RestoreReq(version).asJson)
 

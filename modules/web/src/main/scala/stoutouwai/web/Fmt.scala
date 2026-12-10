@@ -23,12 +23,15 @@ object Fmt {
     "vault.update" -> "金庫の説明の変更",
     "vault.delete" -> "金庫の削除",
     "vault.members" -> "メンバーの変更",
+    "vault.rotate_key" -> "金庫の鍵の作り直し",
+    "access.denied" -> "権限のない操作（拒否）",
     "secret.read" -> "値の取り出し",
     "secret.create" -> "シークレットの作成",
     "secret.update" -> "値の変更",
     "secret.describe" -> "説明の変更",
     "secret.delete" -> "シークレットの削除",
     "secret.restore" -> "前の版に戻す",
+    "secret.version_delete" -> "前の版の削除",
     "secret.export" -> "まとめて取り出し",
     "token.create" -> "トークンの発行",
     "token.revoke" -> "トークンの失効"
@@ -42,7 +45,6 @@ object Fmt {
     case "web" => "画面"
     case "api" => "APIキー"
     case "token" => "アクセストークン"
-    case "system" => "システム"
     case x => x
   }
 

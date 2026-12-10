@@ -36,6 +36,23 @@ final class Keyring(current: Array[Byte], previous: List[Array[Byte]]) {
     if kekId == currentId then None else unwrap(vaultId, kekId, enc).map(wrap(vaultId, _))
 
   def knows(kekId: String): Boolean = byId.contains(kekId)
+
+  /** 金庫の鍵を取り出す（行をロックして読んだ VaultKey から）. */
+  def unwrap(vaultId: UUID, k: VaultKey): Option[Array[Byte]] = unwrap(vaultId, k.kekId, k.dekEnc)
+
+  /**
+   * 金庫の鍵（DEK）を作り直す: 新しい DEK（今の親鍵で暗号化したもの）と、値を前の DEK で復号して新しい DEK で暗号化し直す関数.
+   * 親鍵が漏れたとき、その親鍵で取り出せる前の DEK を使えなくするために使う. 前の DEK を取り出せなければ None.
+   */
+  def rotateDek(vaultId: UUID, cur: VaultKey): Option[(VaultKey, (UUID, Int, Array[Byte]) => Option[Array[Byte]])] =
+    unwrap(vaultId, cur).map { old =>
+      val fresh = Keyring.random(32)
+      val reseal = (secretId: UUID, version: Int, enc: Array[Byte]) => {
+        val aad = Keyring.valueAad(secretId, version)
+        Keyring.open(old, enc, aad).map(Keyring.seal(fresh, _, aad))
+      }
+      VaultKey(wrap(vaultId, fresh), currentId) -> reseal
+    }
 }
 
 object Keyring {

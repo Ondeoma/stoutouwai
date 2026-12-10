@@ -16,8 +16,8 @@ object Main {
     ScalactiveConfig.defaultTitle = Some("stoutouwai")
     AppNames.init("stoutouwai")
     Theme.apply()
-    // skorimako のブラウザの観測（設定があるときだけ）、PWA（ホーム画面に追加・オフラインで開く）
-    Observe.start()
+    // ブラウザの観測（skorimako の rum.js）は読み込まない（別のオリジンのスクリプトに、表示中の値とログイン中の権限を渡さないため）.
+    // PWA（ホーム画面に追加・オフラインで開く）
     Pwa.register()
     App()(using dom.document.body, AddMethod.appendS(IdSelector("app"))).init()
   }

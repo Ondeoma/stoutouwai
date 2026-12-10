@@ -87,21 +87,11 @@ lazy val db = (project in file("modules/db"))
     )
   )
 
-lazy val auth = (project in file("modules/auth"))
-  .dependsOn(core, libAuth)
-  .settings(commonTest)
-  .settings(
-    libraryDependencies ++= Seq(
-      "org.http4s" %% "http4s-client" % http4sV,
-      "org.http4s" %% "http4s-circe" % http4sV
-    )
-  )
-
 lazy val api = (project in file("modules/api"))
   .dependsOn(
     core,
     db % "compile;test->test",
-    auth,
+    libAuth,
     shared.jvm,
     libObserve,
     libHttp
@@ -129,7 +119,7 @@ lazy val app = (project in file("modules/app"))
   )
 
 lazy val root = (project in file("."))
-  .aggregate(shared.jvm, shared.js, web, core, db, auth, api, app)
+  .aggregate(shared.jvm, shared.js, web, core, db, api, app)
   .settings(name := "stoutouwai", publish / skip := true)
 
 // JDK 25 以上でビルドする（本番も JDK 25 で動かす）

@@ -6,27 +6,49 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import sbirds.shared.AppError
 import stoutouwai.core.*
 import stoutouwai.shared.*
 
 import java.time.Instant
 import java.util.UUID
 
-/** 金庫・メンバー・シークレット・版・アクセストークン. 値は暗号化したまま扱う（暗号化と復号は VaultService）. */
+/**
+ * 金庫・メンバー・シークレット・版・アクセストークン. 値は暗号化したまま扱う（暗号化と復号は VaultService）.
+ * 値を読み書きするときは、金庫の行をロック（for share）して金庫の鍵（VaultKey）を読む. 金庫の鍵の作り直し（rotateDek. for update）と
+ * 同時に動いても、古い鍵で暗号化した値が書かれたり、作り直しの途中の鍵で読んだりしない.
+ * ロックの順は「金庫の行 → シークレットの行」にそろえる（デッドロックを避ける）.
+ */
 final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
+
+  private def raise[A](c: ErrorCode): ConnectionIO[A] = doobie.free.connection.raiseError(AppError(c))
+
+  /** 金庫の鍵を、金庫の行をロックして読む. */
+  private def lockKey(vaultId: UUID): ConnectionIO[VaultKey] =
+    sql"select dek_enc, kek_id from vault where id = $vaultId for share".query[VaultKey].unique
 
   // ---------------------------------------------------------------- 金庫
 
-  /** 金庫を作り、作った人を管理者にする. 同じ名前の金庫があれば false. */
-  def createVault(v: Vault, createdBy: UUID): IO[Boolean] = tx(
-    sql"select exists(select 1 from vault where name = ${v.name} and deleted_at is null)".query[Boolean].unique.flatMap {
-      case true => false.pure[ConnectionIO]
-      case false =>
-        sql"""insert into vault (id, name, description, dek_enc, kek_id, created_by)
-              values (${v.id}, ${v.name}, ${v.description}, ${v.dekEnc}, ${v.kekId}, $createdBy)""".update.run *>
-          sql"""insert into vault_member (id, vault_id, user_id, role)
-                values (${UUID.randomUUID()}, ${v.id}, $createdBy, 'admin')""".update.run.as(true)
-    }
+  /**
+   * 金庫を作り、作った人を管理者にする. 同じ名前の金庫があれば VaultNameTaken、
+   * 作った人の金庫（消したものを除く）が limit 個に達していれば VaultTooMany.
+   */
+  def createVault(v: Vault, createdBy: UUID, limit: Int = Rules.MaxVaultsPerUser): IO[Either[ErrorCode, Unit]] = tx(
+    sql"""select exists(select 1 from vault where name = ${v.name} and deleted_at is null),
+                 (select count(*)::int from vault where created_by = $createdBy and deleted_at is null)"""
+      .query[(Boolean, Int)].unique.flatMap {
+        case (true, _) => Left(ErrorCode.VaultNameTaken).pure[ConnectionIO]
+        case (_, n) if n >= limit => Left(ErrorCode.VaultTooMany).pure[ConnectionIO]
+        case _ =>
+          sql"""insert into vault (id, name, description, dek_enc, kek_id, created_by)
+                values (${v.id}, ${v.name}, ${v.description}, ${v.dekEnc}, ${v.kekId}, $createdBy)
+                on conflict do nothing""".update.run.flatMap {
+            case 0 => Left(ErrorCode.VaultNameTaken).pure[ConnectionIO] // 同時に同じ名前で作られた
+            case _ =>
+              sql"""insert into vault_member (id, vault_id, user_id, role)
+                    values (${UUID.randomUUID()}, ${v.id}, $createdBy, 'admin')""".update.run.as(Right(()))
+          }
+      }
   )
 
   def findVault(name: String): IO[Option[Vault]] = tx(
@@ -41,7 +63,6 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[String].to[List]
   )
 
-  /** 金庫の一覧と、それぞれでユーザーに与えた役割（役割が無いものも含む. 絞るのは呼ぶ側）. */
   /**
    * 金庫の一覧と、その人の役割（人とグループの両方から）. システム管理者でなければ、役割のある金庫だけ.
    * 更新日時は、金庫の変更とシークレットの変更の新しい方.
@@ -65,22 +86,20 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
       ).to[List]
   )
 
-  def secretCount(vaultId: UUID): IO[Int] = tx(
-    sql"select count(*)::int from secret where vault_id = $vaultId and deleted_at is null".query[Int].unique
-  )
-
-  /** 作った日時と、最後に変わった日時（金庫かシークレットの新しい方）. */
-  def times(vaultId: UUID): IO[(Instant, Instant)] = tx(
-    sql"""select v.created_at,
-                 greatest(v.updated_at, (select max(s.updated_at) from secret s where s.vault_id = v.id and s.deleted_at is null))
-          from vault v where v.id = $vaultId""".query[(Instant, Instant)].unique
+  /** シークレットの数・作った日時・最後に変わった日時（金庫かシークレットの新しい方）を 1 回で読む. */
+  def summary(vaultId: UUID): IO[(Int, Instant, Instant)] = tx(
+    sql"""select st.n, v.created_at, greatest(v.updated_at, st.last)
+          from vault v, lateral (
+            select count(*)::int as n, max(s.updated_at) as last from secret s where s.vault_id = v.id and s.deleted_at is null
+          ) st
+          where v.id = $vaultId""".query[(Int, Instant, Instant)].unique
   )
 
   def updateDescription(vaultId: UUID, d: String): IO[Unit] = tx(
     sql"update vault set description = $d, updated_at = now() where id = $vaultId".update.run.void
   )
 
-  /** 金庫を消す（30日後に中身ごと消す. 同じ名前の金庫はすぐに作り直せる）. アクセストークンはすぐに失効させる. */
+  /** 金庫を消す（purgeDeleted で中身ごと消す. 同じ名前の金庫はすぐに作り直せる）. アクセストークンはすぐに失効させる. */
   def deleteVault(vaultId: UUID): IO[Unit] = tx(
     sql"update vault set deleted_at = now() where id = $vaultId".update.run *>
       sql"update vault_token set revoked_at = now() where vault_id = $vaultId and revoked_at is null".update.run.void
@@ -135,38 +154,58 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[SecretDto].to[List]
   )
 
+  /** 1 つのシークレットの情報（値は含まない）. */
+  def secret(vaultId: UUID, path: String): IO[Option[SecretDto]] = tx(
+    sql"""select path, description, current_version, updated_at, updated_by from secret
+          where vault_id = $vaultId and path = $path and deleted_at is null""".query[SecretDto].option
+  )
+
   /** シークレットの ID・今の版・説明. */
   def findSecret(vaultId: UUID, path: String): IO[Option[(UUID, Int, String)]] = tx(
     sql"""select id, current_version, description from secret
           where vault_id = $vaultId and path = $path and deleted_at is null""".query[(UUID, Int, String)].option
   )
 
-  def versionValue(secretId: UUID, version: Int): IO[Option[Array[Byte]]] = tx(
-    sql"select value_enc from secret_version where secret_id = $secretId and version = $version"
-      .query[Array[Byte]].option
+  /** 版の暗号文と、それを復号する金庫の鍵. */
+  def versionValue(vaultId: UUID, secretId: UUID, version: Int): IO[Option[(VaultKey, Array[Byte])]] = tx(
+    lockKey(vaultId).flatMap(k =>
+      sql"select value_enc from secret_version where secret_id = $secretId and version = $version"
+        .query[Array[Byte]].option.map(_.map(k -> _))
+    )
   )
 
   /**
-   * 新しい版を書く（無ければシークレットを作る）. 暗号化は seal（シークレットの ID と版の番号を AAD に入れるため、決まってから呼ぶ）.
+   * 新しい版を書く（無ければシークレットを作る）. 暗号化は seal（金庫の鍵と、AAD に入れるシークレットの ID と版の番号が決まってから呼ぶ.
+   * 金庫の鍵を取り出せなければ None を返し、SecretDecryptFailed で失敗する）.
    * 無ければ版 0 の行を作り（同じパスの同時の作成は、一意の索引で片方が待ってから何もしない）、行をロックして版を 1 つ進める.
+   * 新しく作るとき、金庫のシークレットが maxSecrets 件を超えるなら SecretTooMany. 版は新しい方から maxVersions 個だけ残す.
    * description は Some のときだけ変える. 戻り値は 版の番号 と、新しく作ったか.
    */
   def writeVersion(vaultId: UUID,
                    path: String,
                    description: Option[String],
                    by: String,
-                   seal: (UUID, Int) => Array[Byte]): IO[(Int, Boolean)] = tx(for {
+                   seal: (VaultKey, UUID, Int) => Option[Array[Byte]],
+                   maxSecrets: Int = Rules.MaxSecretsPerVault,
+                   maxVersions: Int = Rules.MaxVersions): IO[(Int, Boolean)] = tx(for {
+    key <- lockKey(vaultId)
     created <- sql"""insert into secret (id, vault_id, path, description, current_version, updated_by)
                      values (${UUID.randomUUID()}, $vaultId, $path, ${description.getOrElse("")}, 0, $by)
                      on conflict (vault_id, path) where deleted_at is null do nothing""".update.run.map(_ == 1)
+    n <- if created then
+      sql"select count(*)::int from secret where vault_id = $vaultId and deleted_at is null".query[Int].unique
+    else 0.pure[ConnectionIO]
+    _ <- if n > maxSecrets then raise[Unit](ErrorCode.SecretTooMany) else ().pure[ConnectionIO]
     row <-
       sql"""select id, current_version from secret where vault_id = $vaultId and path = $path and deleted_at is null
                  for update""".query[(UUID, Int)].unique
     (id, cur) = row
     v = cur + 1
+    enc <- seal(key, id, v).fold(raise[Array[Byte]](ErrorCode.SecretDecryptFailed))(_.pure[ConnectionIO])
     _ <-
-      sql"insert into secret_version (secret_id, version, value_enc, created_by) values ($id, $v, ${seal(id, v)}, $by)"
+      sql"insert into secret_version (secret_id, version, value_enc, created_by) values ($id, $v, $enc, $by)"
         .update.run
+    _ <- sql"delete from secret_version where secret_id = $id and version <= ${v - maxVersions}".update.run
     _ <-
     (fr"update secret set current_version = $v, updated_at = now(), updated_by = $by" ++
       description.fold(Fragment.empty)(d => fr", description = $d") ++ fr"where id = $id").update.run
@@ -176,10 +215,21 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"update secret set description = $d, updated_at = now(), updated_by = $by where id = $secretId".update.run.void
   )
 
-  /** 消す（30 日後に purgeDeleted で本当に消す）. 金庫の更新日時も進める. */
+  /** 消す（purgeDeleted で本当に消す）. 金庫の更新日時も進める（ロックの順をそろえるため、金庫の行を先に変える）. */
   def deleteSecret(secretId: UUID): IO[Unit] = tx(
-    sql"update secret set deleted_at = now() where id = $secretId".update.run *>
-      sql"update vault set updated_at = now() where id = (select vault_id from secret where id = $secretId)".update.run.void
+    sql"update vault set updated_at = now() where id = (select vault_id from secret where id = $secretId)".update.run *>
+      sql"update secret set deleted_at = now() where id = $secretId".update.run.void
+  )
+
+  /** 前の版を消す（誤って入れた値・漏れた値を消すため）. 今の版は消せない. */
+  def deleteVersion(secretId: UUID, version: Int): IO[Either[ErrorCode, Unit]] = tx(
+    sql"select current_version from secret where id = $secretId for update".query[Int].unique.flatMap {
+      case cur if cur == version => Left(ErrorCode.VersionIsCurrent).pure[ConnectionIO]
+      case _ =>
+        sql"delete from secret_version where secret_id = $secretId and version = $version".update.run.map(n =>
+          Either.cond(n > 0, (), ErrorCode.VersionNotFound)
+        )
+    }
   )
 
   def versions(secretId: UUID): IO[List[VersionDto]] = tx(
@@ -188,12 +238,14 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
           where v.secret_id = $secretId order by v.version desc""".query[VersionDto].to[List]
   )
 
-  /** 接頭辞の下の、今の版の暗号文（まとめて取り出す）. (パス, シークレットの ID, 版, 暗号文). */
-  def currentValues(vaultId: UUID, prefix: String): IO[List[(String, UUID, Int, Array[Byte])]] = tx(
-    sql"""select s.path, s.id, s.current_version, v.value_enc from secret s
-          join secret_version v on v.secret_id = s.id and v.version = s.current_version
-          where s.vault_id = $vaultId and s.deleted_at is null and starts_with(s.path, $prefix) order by s.path"""
-      .query[(String, UUID, Int, Array[Byte])].to[List]
+  /** 接頭辞の下の、今の版の暗号文（まとめて取り出す）と金庫の鍵. 暗号文は (パス, シークレットの ID, 版, 暗号文). */
+  def currentValues(vaultId: UUID, prefix: String): IO[(VaultKey, List[(String, UUID, Int, Array[Byte])])] = tx(
+    lockKey(vaultId).flatMap(k =>
+      sql"""select s.path, s.id, s.current_version, v.value_enc from secret s
+            join secret_version v on v.secret_id = s.id and v.version = s.current_version
+            where s.vault_id = $vaultId and s.deleted_at is null and starts_with(s.path, $prefix) order by s.path"""
+        .query[(String, UUID, Int, Array[Byte])].to[List].map(k -> _)
+    )
   )
 
   // ---------------------------------------------------------------- アクセストークン
@@ -245,9 +297,10 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
         .query[TokenRow].map(tokenDto).unique
   }
 
-  def revokeToken(vaultId: UUID, id: UUID): IO[Boolean] = tx(
-    sql"update vault_token set revoked_at = now() where id = $id and vault_id = $vaultId and revoked_at is null"
-      .update.run.map(_ > 0)
+  /** 失効させ、トークンの名前を返す（無ければ None）. */
+  def revokeToken(vaultId: UUID, id: UUID): IO[Option[String]] = tx(
+    sql"""update vault_token set revoked_at = now() where id = $id and vault_id = $vaultId and revoked_at is null
+          returning name""".query[String].option
   )
 
   /** 有効なトークン（消した金庫のものは失効済み）. 最終使用日時は1分単位で記録する. */
@@ -262,7 +315,7 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- 親鍵の入れ替え・掃除
 
-  /** すべての金庫の鍵（消したものも. 30日の間は復元できるようにしておくため）. */
+  /** すべての金庫の鍵（消したものも. 消してから本当に消すまでの間も、DB から戻せば読めるようにしておくため）. */
   def allDeks: IO[List[(UUID, String, Array[Byte])]] = tx(
     sql"select id, kek_id, dek_enc from vault".query[(UUID, String, Array[Byte])].to[List]
   )
@@ -271,6 +324,31 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"update vault set dek_enc = $enc, kek_id = $kekId where id = $vaultId and kek_id = $oldKekId".update.run.map(_ >
       0)
   )
+
+  /**
+   * 金庫の鍵（DEK）を作り直し、すべての版（消したシークレットのものも）を新しい鍵で暗号化し直す. 1 つのトランザクションで、金庫の行をロックする.
+   * plan は今の鍵から、新しい鍵と値を暗号化し直す関数を作る（今の鍵を取り出せなければ None で DekRotateFailed）.
+   * 版はシークレットごとに読む（全部の値を一度にメモリに載せない）. 戻り値は暗号化し直した版の数.
+   */
+  def rotateDek(vaultId: UUID)(
+    plan: VaultKey => Option[(VaultKey, (UUID, Int, Array[Byte]) => Option[Array[Byte]])]): IO[Int] = tx(for {
+    cur <- sql"select dek_enc, kek_id from vault where id = $vaultId for update".query[VaultKey].unique
+    (next, reseal) <- plan(cur).fold(raise[(VaultKey, (UUID, Int, Array[Byte]) => Option[Array[Byte]])](
+      ErrorCode.DekRotateFailed
+    ))(_.pure[ConnectionIO])
+    ids <- sql"select id from secret where vault_id = $vaultId".query[UUID].to[List]
+    n <- ids.foldLeftM(0) { (acc, sid) =>
+      sql"select version, value_enc from secret_version where secret_id = $sid".query[(Int, Array[Byte])].to[List]
+        .flatMap(rows =>
+          rows.traverse_ { (ver, enc) =>
+            reseal(sid, ver, enc).fold(raise[Int](ErrorCode.DekRotateFailed))(e =>
+              sql"update secret_version set value_enc = $e where secret_id = $sid and version = $ver".update.run
+            )
+          }.as(acc + rows.size)
+        )
+    }
+    _ <- sql"update vault set dek_enc = ${next.dekEnc}, kek_id = ${next.kekId} where id = $vaultId".update.run
+  } yield n)
 
   /** 消してから days 日たった金庫とシークレットを消す. */
   def purgeDeleted(days: Int): IO[Int] = tx(

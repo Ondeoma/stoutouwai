@@ -1,4 +1,4 @@
-package stoutouwai.auth
+package stoutouwai.api
 
 /** 金庫のアクセストークン（stoutouwai_vt_ で始まる. サーバー・CI 用）. */
 object VaultTokens extends sbirds.auth.ApiKeys("stoutouwai_vt_")

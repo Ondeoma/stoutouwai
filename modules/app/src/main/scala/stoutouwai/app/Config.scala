@@ -69,12 +69,13 @@ object Config {
           devLogin = devLogin,
           timezone = tz,
           // ログインしなくても使える入口の、IP ごとの1分あたりの回数（0 なら制限しない）
-          rateLimit = rate
+          rateLimit = rate,
+          // 人の APIキーを使える、最後の IdP からのログインからの日数（0 なら確かめない）
+          keyIdleDays = int("API_KEY_IDLE_DAYS").getOrElse(30)
         ),
         staticDir = opt("STATIC_DIR"),
         keyring = new Keyring(master, previous),
-        nodeId = opt("NODE_ID").getOrElse(java.net.InetAddress.getLocalHost.getHostName + "-" +
-          java.util.UUID.randomUUID().toString.take(8)),
+        nodeId = nodeId,
         bindHost = bind
       )
     }).left.map(new IllegalArgumentException(_))

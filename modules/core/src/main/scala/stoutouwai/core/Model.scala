@@ -2,9 +2,6 @@ package stoutouwai.core
 
 import java.util.UUID
 
-/** UUID として読めれば Some（読めなければ None）。 */
-def uuidOpt(s: String): Option[UUID] = scala.util.Try(UUID.fromString(s.trim)).toOption
-
 /** APIキーのスコープ。 */
 enum Scope {
   case Read, Write, Admin
@@ -45,10 +42,6 @@ enum AuthVia {
   case ApiKey(
     id: UUID,
     scopes: Set[Scope])
-
-  /** サーバーの中の処理。 */
-  case System(
-    kind: String)
 }
 
 /** 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。 */
@@ -60,17 +53,18 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
     case _ => true
   }
 
+  /** 管理の操作に使える認証か（APIキーは admin スコープが必要. セッションは常に可）。 */
+  def hasAdminScope: Boolean = via match {
+    case AuthVia.ApiKey(_, scopes) => scopes.contains(Scope.Admin)
+    case _ => true
+  }
+
   /** システム管理の操作ができるか（APIキーは admin スコープが必要）。 */
-  def canAdmin: Boolean = isAdmin &&
-    (via match {
-      case AuthVia.ApiKey(_, scopes) => scopes.contains(Scope.Admin)
-      case _ => true
-    })
+  def canAdmin: Boolean = isAdmin && hasAdminScope
 
   def viaString: String = via match {
     case AuthVia.Session => "web"
     case _: AuthVia.ApiKey => "api"
-    case AuthVia.System(k) => k
   }
 
   def isSession: Boolean = via == AuthVia.Session
@@ -83,6 +77,9 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
 
 /** 金庫. dekEnc は親鍵で暗号化した金庫の鍵、kekId はその親鍵の指紋. */
 final case class Vault(id: UUID, name: String, description: String, dekEnc: Array[Byte], kekId: String)
+
+/** 親鍵で暗号化した金庫の鍵と、その親鍵の指紋（値を読み書きするときに、行をロックして読んだもの）. */
+final case class VaultKey(dekEnc: Array[Byte], kekId: String)
 
 /** 金庫のアクセストークン（サーバー・CI 用）. pathPrefix の下だけを扱える. */
 final case class VaultToken(id: UUID, vaultId: UUID, name: String, pathPrefix: String, canWrite: Boolean) {

@@ -44,7 +44,7 @@ def myEmail = Store.me.mapC(_.flatMap(_.email).getOrElse(""))
       <p class="muted small">プログラムから、あなたの代わりに {{ AppNames.self }} の REST API を使うためのキーです。<code>Authorization: Bearer &lt;キー&gt;</code> で送ります。
         権限は「あなたの金庫の役割」と「キーのスコープ」の両方を満たす範囲です。</p>
       <p class="small"><b>サーバーや CI には、APIキーではなく、金庫の設定で発行する「アクセストークン」を使ってください</b>（金庫とパスの範囲を絞れ、人が抜けても困りません）。複数の金庫をまとめて扱う配置の作業などには、システム管理者に「サービスアカウント」を作ってもらってください。</p>
-      <ApiKeys base="/api/me/api-keys" owner="あなた" />
+      <ApiKeys base="/api/me/api-keys" owner="あなた" :personal="true" />
     </section>
   </div>
 </template>

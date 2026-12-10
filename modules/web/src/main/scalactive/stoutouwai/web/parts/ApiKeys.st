@@ -8,7 +8,8 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 // APIキーの一覧・発行・失効（個人設定の自分のキーと、管理の画面のサービスアカウントのキーで使う）
 // base は一覧と発行の URL（失効は base/{id}）. owner は文言に出す持ち主（「あなた」・サービスアカウントの名前）
-case class Props(base: String, owner: String, placeholder: String = "用途（例: 手元のスクリプト）")
+// personal は個人のキー（無期限にはできない. 1年まで. 最後に IdP からログインしてから 30 日を過ぎると使えなくなる）
+case class Props(base: String, owner: String, placeholder: String = "用途（例: 手元のスクリプト）", personal: Boolean = false)
 
 case class State(keys: RV[List[ApiKeyDto]] = RV(Nil),
                  keyName: RV[String] = RV(""),
@@ -55,7 +56,7 @@ def scopeLabel(sc: String): String = sc match {
     <form @submit.prevent="createKey(s, props)">
       <div class="row">
         <input type="text" v-model="s.keyName" :placeholder="props.placeholder" maxlength="100" class="grow" :aria-label='s"${props.owner}の APIキーの用途"'>
-        <select v-model="s.days" aria-label="有効期限"><option value="30">30日</option><option value="90">90日</option><option value="365">1年</option><option value="">無期限</option></select>
+        <select v-model="s.days" aria-label="有効期限"><option value="30">30日</option><option value="90">90日</option><option value="365">1年</option><option v-if="!props.personal" value="">無期限</option></select>
       </div>
       <div class="row scopes">
         <span class="small muted">スコープ:</span>
@@ -65,6 +66,7 @@ def scopeLabel(sc: String): String = sc match {
       </div>
       <p v-if="s.scopes.mapC(_.isEmpty)" class="error small">スコープを1つ以上選んでください</p>
       <p v-if='s.days.v == ""' class="warn small">無期限のキーは、漏れたときに気づきにくくなります。できるだけ期限を付けてください。</p>
+      <p v-if="props.personal" class="muted small">個人のキーは 1 年までです。最後にログインしてから 30 日を過ぎると、ログインし直すまで使えなくなります。</p>
       <p v-if="s.create.failed" class="error">{{ s.create.errorMessage }}</p>
       <button type="submit" class="primary" :disabled="!canCreate(s).v">発行</button>
     </form>

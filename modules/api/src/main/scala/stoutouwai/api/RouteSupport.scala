@@ -22,6 +22,8 @@ trait RouteSupport extends RouteHelpers {
   override protected def body[A: io.circe.Decoder](req: Request[IO])(f: A => IO[Response[IO]]): IO[Response[IO]] =
     req.as[A].attempt.flatMap {
       case Right(b) => f(b)
+      // 読み取りの途中の AppError（chunked で大きすぎる本文の BodyTooLarge など）は、そのコードで返す
+      case Left(e: AppError) => fail(e)
       case Left(e) => err(ErrorCode.RequestBodyInvalid, s"リクエストの内容が正しくありません${RouteSupport.where(e)}")
     }
 
@@ -68,6 +70,10 @@ trait RouteSupport extends RouteHelpers {
   /** Cookie のセッションのみ（APIキーの発行など）。 */
   protected def sessionOnly(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => if s.isSession then f(s) else err(ErrorCode.SessionOnly))
+
+  /** 画面のセッションのシステム管理者だけ（サービスアカウントを作る・キーを発行する・全部の金庫の鍵を作り直す）. */
+  protected def sessionAdmin(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
+    sessionOnly(req)(s => if s.canAdmin then f(s) else err(ErrorCode.AdminOnly))
 
   protected def urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 

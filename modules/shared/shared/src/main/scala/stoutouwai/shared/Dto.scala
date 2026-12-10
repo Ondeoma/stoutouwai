@@ -78,6 +78,10 @@ object VaultRole {
 
   def rank(r: String): Int = all.indexOf(r)
 
+  /** 本人の役割とグループの役割のうち、いちばん強いもの. システム管理者は admin. 役割が無ければ None. */
+  def effective(roles: List[String], isAdmin: Boolean): Option[String] =
+    if isAdmin then Some(Admin) else roles.filter(all.contains).maxByOption(rank)
+
   /** r が need 以上の強さか. */
   def atLeast(r: String, need: String): Boolean = rank(r) >= rank(need) && rank(need) >= 0
 
@@ -162,6 +166,18 @@ object Rules {
   val MaxPath = 200
   val MaxValueBytes: Int = 64 * 1024
   val MaxDescription = 1000
+
+  /** 1 人が作れる金庫の数（消したものは数えない）. */
+  val MaxVaultsPerUser = 100
+
+  /** 1 つの金庫のシークレットの数. */
+  val MaxSecretsPerVault = 1000
+
+  /** 1 つのシークレットに残す版の数（これより古い版は、新しい版を書いたときに消す）. */
+  val MaxVersions = 100
+
+  /** 個人の APIキーの有効期限の上限（日）. サービスアカウントのキーは 3650 日まで. */
+  val MaxPersonalKeyDays = 365
 
   /** 金庫の名前: 英小文字・数字・ハイフン（先頭は英小文字か数字）、63 文字まで. */
   def vaultName(s: String): Boolean = VaultName.matches(s)

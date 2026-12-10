@@ -171,10 +171,17 @@ def onceNote(props: Props): String =
 def scope(t: VaultTokenDto): String = if (t.pathPrefix.isEmpty) "すべてのパス" else t.pathPrefix
 def access(t: VaultTokenDto): String = if (t.canWrite) "読み書き" else "読み取り"
 
-// ---------------------------------------------------------------- 削除
+// ---------------------------------------------------------------- 鍵の作り直し・削除
+
+def rotateKey(props: Props): Unit =
+  Dialog.confirm(s"金庫「${props.name}」の鍵を作り直し、すべての版を暗号化し直しますか？", "作り直す", danger = false) {
+    Toasts.report(Api.rotateKey(props.name)) { j =>
+      Toasts.show(s"金庫の鍵を作り直しました（${j.hcursor.get[Int]("versions").getOrElse(0)} 個の版を暗号化し直しました）")
+    }
+  }
 
 def deleteVault(s: State, props: Props): Unit =
-  Dialog.prompt(s"金庫「${props.name}」を消します。シークレット・版の履歴はすべて読めなくなり、アクセストークンも失効します（30日たつと完全に消えます）。確かめるため、金庫の名前を入れてください。", ok = "消す", danger = true, placeholder = props.name) { typed =>
+  Dialog.prompt(s"金庫「${props.name}」を消します。シークレット・版の履歴はすべて読めなくなり、アクセストークンも失効します（7日たつと完全に消えます）。確かめるため、金庫の名前を入れてください。", ok = "消す", danger = true, placeholder = props.name) { typed =>
     if (typed.trim != props.name) Toasts.show("名前が違うため、消しませんでした", error = true)
     else Toasts.report(Api.deleteVault(props.name)) { _ => Toasts.show(s"金庫「${props.name}」を消しました"); Router.go("/") }
   }
@@ -287,9 +294,16 @@ def deleteVault(s: State, props: Props): Unit =
       <AuditTable :rows="s.audit.v" :loaded="s.auditLoaded.v" />
     </section>
 
+    <section v-if="isAdmin(s)" id="rotate" class="panel">
+      <h2>金庫の鍵を作り直す</h2>
+      <p class="muted small">この金庫の値を暗号化している鍵を新しく作り、すべての版を暗号化し直します。親鍵（MASTER_KEY）が漏れたときは、親鍵を入れ替えた後にこれを行ってください。
+        それでも、漏れた時点のデータベースの写しにある値は読まれるおそれがあるので、大切な値は値そのものも作り直してください。</p>
+      <button @click="rotateKey(props)">金庫の鍵を作り直す</button>
+    </section>
+
     <section v-if="isAdmin(s)" id="danger" class="panel danger-zone">
       <h2>金庫を消す</h2>
-      <p class="muted small">シークレット・版の履歴・アクセストークンをまとめて消します。消した後、30 日の間はシステム管理者がデータベースから戻せます。</p>
+      <p class="muted small">シークレット・版の履歴・アクセストークンをまとめて消します。消した後、7 日の間はシステム管理者がデータベースから戻せます。</p>
       <button class="danger" @click="deleteVault(s, props)">金庫「{{ props.name }}」を消す</button>
     </section>
   </div>
