@@ -27,7 +27,8 @@ final case class UserDto(id: UUID,
                          disabled: Boolean,
                          lastLoginAt: Option[Timestamp],
                          groups: List[String],
-                         service: Boolean = false) derives Encoder.AsObject, Decoder
+                         service: Boolean = false,
+                         idpRevoked: Boolean = false) derives Encoder.AsObject, Decoder
 
 final case class MeDto(id: UUID,
                        name: String,

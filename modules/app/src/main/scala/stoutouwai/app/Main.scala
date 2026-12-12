@@ -11,7 +11,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import stoutouwai.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import stoutouwai.core.{ErrorCode, Keyring}
-import sbirds.http.{Errors, Health, Spa}
+import sbirds.http.{Errors, Health, Spa, UserEventRoutes, UserReconciler}
 import stoutouwai.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, Telemetry}
 
@@ -56,6 +56,9 @@ object Main extends IOApp.Simple {
         svc = new VaultService(vaults, activity, cfg.keyring)
         _ <- Resource.eval(startupNotes(cfg) *> rewrap(svc, lock))
         _ <- purgeLoop(users, vaults, activity, lock, svc).background
+        // IdP（sruru）で使えなくなった利用者を止める・戻す（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC を使うときだけ）
+        idpEvents = new IdpUserEvents(users)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.idpSubs).background
         rest =
           // ロードバランサー用のヘルスチェック。DB（プライマリ）に書けない状態なら 503
           // （例外の文〈接続先のホストなど〉は外に出さず、ログにだけ残す）
@@ -64,6 +67,7 @@ object Main extends IOApp.Simple {
             s"ok ${cfg.nodeId}",
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
+            UserEventRoutes.optional(oidc, idpEvents) <+>
             new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
             new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new VaultRoutes(svc, sess).routes <+>
@@ -102,7 +106,10 @@ object Main extends IOApp.Simple {
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
     List(
-      Metrics.gauge("stoutouwai.users.total", "有効なユーザーの数")(q(sql"select count(*) from app_user where not disabled")),
+      Metrics.gauge(
+        "stoutouwai.users.total",
+        "有効なユーザーの数"
+      )(q(sql"select count(*) from app_user where not disabled and idp_revoked_at is null")),
       Metrics.gauge(
         "stoutouwai.sessions.active",
         "有効なセッションの数"

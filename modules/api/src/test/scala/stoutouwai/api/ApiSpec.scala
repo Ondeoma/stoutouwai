@@ -484,4 +484,79 @@ class ApiSpec extends DbSuite {
       assertEquals(str(cur._2, "value"), "new")
     }
   }
+
+  withDb("IdP で止める: セッションを消し、API キーを断る. 何度呼んでも同じで、戻すとキーはそのまま使える") { xa =>
+    import doobie.implicits.*
+    import doobie.postgres.implicits.*
+    val e = env(xa)
+    val h = new IdpUserEvents(e.users)
+    for {
+      u <- newUser(e.users, "IdP で外す人")
+      k <- key(e, u)
+      ck <- e.sess.issue(u)
+      before <- (call(e, Method.GET, "/api/me", k), web(e, Method.GET, "/api/me", ck)).tupled
+      mark = sql"select idp_revoked_at from app_user where id = ${u.id}".query[Option[java.time.Instant]].unique
+      _ <- h.revoked(u.sub, "disabled")
+      first <- mark.transact(xa)
+      // 2 回目（送り直し・照らし合わせ）でも同じ結果. 時刻は最初のまま
+      _ <- h.revoked(u.sub, "access_removed")
+      second <- mark.transact(xa)
+      sessions <- sql"select count(*) from session where user_id = ${u.id}".query[Int].unique.transact(xa)
+      during <- (call(e, Method.GET, "/api/me", k), web(e, Method.GET, "/api/me", ck)).tupled
+      // 管理の画面で「IdP で停止中」と分かり、候補（無効を除く一覧）には出ない
+      all <- e.users.list(Some("IdP で外す人"), includeDisabled = true)
+      candidates <- e.users.list(Some("IdP で外す人"), includeDisabled = false)
+      _ <- h.restored(u.sub) *> h.restored(u.sub)
+      after <- (call(e, Method.GET, "/api/me", k), web(e, Method.GET, "/api/me", ck)).tupled
+      // 知らない sub は何もしない
+      _ <- h.revoked("sruru:nobody", "deleted") *> h.restored("sruru:nobody")
+    } yield {
+      assertEquals((before._1._1, before._2._1), (Status.Ok, Status.Ok))
+      assert(first.isDefined && first == second)
+      assertEquals(sessions, 0)
+      assertEquals((during._1._1, during._2._1), (Status.Unauthorized, Status.Unauthorized))
+      assert(all.exists(x => x.id == u.id && x.idpRevoked && !x.disabled))
+      assert(!candidates.exists(_.id == u.id))
+      // キーはそのまま使える. 消したセッションは戻らない
+      assertEquals((after._1._1, after._2._1), (Status.Ok, Status.Unauthorized))
+    }
+  }
+
+  withDb("IdP で戻しても管理者の無効は残り、ログインに成功すると IdP で止めた印が外れる") { xa =>
+    import doobie.implicits.*
+    import doobie.postgres.implicits.*
+    val e = env(xa)
+    val h = new IdpUserEvents(e.users)
+    for {
+      a <- newUser(e.users, "管理者が無効にした人")
+      _ <- e.users.update(a.id, None, Some(true))
+      _ <- h.revoked(a.sub, "disabled") *> h.restored(a.sub)
+      a2 <- e.users.find(a.id)
+      b <- newUser(e.users, "ログインで戻る人")
+      _ <- h.revoked(b.sub, "consent_revoked")
+      b2 <- e.users.upsert(b.sub, b.name, b.email, None)
+      mark <- sql"select idp_revoked_at, idp_revoked_reason from app_user where id = ${b.id}"
+        .query[(Option[java.time.Instant], Option[String])].unique.transact(xa)
+    } yield {
+      assert(a2.exists(_.disabled), "IdP で戻すと管理者の無効まで外れます")
+      assert(b2.exists(!_.disabled))
+      assertEquals(mark, (None, None))
+    }
+  }
+
+  test("IdP の知らせの受け口: OIDC を使うときだけ /auth/user-events をつなぎ、偽の JWT は 401") {
+    val oidcCfg =
+      sbirds.auth.OidcConfig("https://sruru.example.com", "stoutouwai", "secret", s"${cfg.publicUrl}/auth/callback")
+    val handler = new sbirds.auth.UserEventHandler {
+      def revoked(sub: String, reason: String) = IO.raiseError(new RuntimeException("呼ばれないはず"))
+      def restored(sub: String) = IO.raiseError(new RuntimeException("呼ばれないはず"))
+    }
+    val req = Request[IO](Method.POST, Uri.unsafeFromString("/auth/user-events"))
+      .withEntity(UrlForm("user_update_token" -> "not-a-jwt"))
+    for {
+      oidc <- sbirds.auth.OidcClient.create(oidcCfg, org.http4s.client.Client.fromHttpApp(HttpApp.notFound[IO]))
+      on <- Guards(sbirds.http.UserEventRoutes.optional(Some(oidc), handler), cfg).orNotFound.run(req)
+      off <- Guards(sbirds.http.UserEventRoutes.optional(None, handler), cfg).orNotFound.run(req)
+    } yield assertEquals((on.status, off.status), (Status.Unauthorized, Status.NotFound))
+  }
 }
