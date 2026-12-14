@@ -91,6 +91,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じる |
 | `LOG_FORMAT`（`text`・`json`）・`LOG_LEVEL` | 標準出力のログ |
 | `NODE_ID` | ノードの名前（ログとリースに出る。省略するとホスト名から作る） |
+| `REAUTH_MINUTES` | 画面で値を表示・コピーするときに求める、IdP（sruru）で本人が最後に認証してからの分（既定 15。0 なら求めない。API キー・アクセストークンには掛からない） |
 | `API_KEY_IDLE_DAYS` | 個人の API キーを使える、最後に IdP からログインしてからの日数（既定 30。0 なら確かめない。サービスアカウントのキーには掛からない） |
 | `DEV_LOGIN` | `true` で開発用のログイン（名前だけ）。`PUBLIC_URL` が localhost のときか、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える。このときは 127.0.0.1 だけで待ち受ける |
 
@@ -158,6 +159,12 @@ FORMAT=systemd STOUTOUWAI_URL=... STOUTOUWAI_TOKEN=... scripts/fetch-env.sh skea
 - API キー・アクセストークンは画面のセッションからだけ発行できます（漏れた API キーで、新しいキー・トークンやサービスアカウントは作れません）。
 - 個人の API キーには有効期限が要ります（365 日まで。省くと 90 日）。持ち主が 30 日（`API_KEY_IDLE_DAYS`）IdP からログインしていなければ使えません。
 - 画面のセッションは 12 時間です。
+- 画面で値を表示・コピーする（`GET …/secrets/{パス}`・`GET …/env`）には、IdP（sruru）で本人が最後に認証してから 15 分（`REAUTH_MINUTES`）以内であることが要ります。
+  過ぎていれば `STOUTOUWAI-1026`（403）を返し、画面は確かめてから sruru でログインし直させ（`prompt=login`・`max_age=0`）、元の画面に戻ります。
+  認証の時刻は ID トークンの `auth_time` です（無い IdP ではログインの時刻。開発用のログインではログインの時刻）。
+  API キー・アクセストークンでの読み出しには求めません（プログラムからの利用で再認証ができないため。スコープ・有効期限・失効・`API_KEY_IDLE_DAYS` で守ります）。
+- セッションには IdP の ID トークンそのものを置かず、アプリの一覧とアカウントの確かめに要る項目（iss・aud・sub・アプリの名前とロゴ）だけを置きます。
+  IdP からのログアウトは `client_id` で知らせます（`id_token_hint` は渡しません）。
 - sruru で無効にした・アクセスを許すグループから外した・同意を取り消した・削除した人は、stoutouwai でも自動で止まります（セッションを消し、個人の API キーを断る）。sruru で戻すと自動で戻ります（キーはそのまま使える）。sruru のアプリの設定で `user_update_uri` に `https://<stoutouwai>/auth/user-events` を登録してください。取りこぼしに備え、1 日 1 回 sruru と照らし合わせます。金庫のアクセストークンは人に結び付かないので止まりません（必要なら失効させてください）。
 - サービスアカウントは IdP からログインできません（IdP の利用者と sub が重なっても、ログインを断ります）。外すときは、管理の画面で「無効」にします。
 - アクセストークンでは、メンバー・トークン・金庫の設定を変えられません。人の API キーで管理の操作をするには admin スコープが要ります。

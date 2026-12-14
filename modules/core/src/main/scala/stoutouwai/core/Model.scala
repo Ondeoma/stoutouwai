@@ -1,5 +1,6 @@
 package stoutouwai.core
 
+import java.time.Instant
 import java.util.UUID
 
 /** APIキーのスコープ。 */
@@ -44,8 +45,24 @@ enum AuthVia {
     scopes: Set[Scope])
 }
 
-/** 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。 */
-final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, via: AuthVia = AuthVia.Session) {
+/**
+ * 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。
+ * authTime は画面のセッションで、IdP（sruru）で本人が最後に認証した時刻（開発用のログインではログインの時刻. 分からなければ None）。
+ */
+final case class AuthSession(user: User,
+                             groups: List[Group],
+                             isAdmin: Boolean,
+                             via: AuthVia = AuthVia.Session,
+                             authTime: Option[Instant] = None) {
+
+  /**
+   * 値を表示してよいほど最近に本人が認証したか（画面のセッションだけを確かめる. window が 0 なら確かめない）.
+   * API キーはブラウザの外（プログラム）から使うもので、再認証できないので対象にしない（スコープ・期限・失効で守る）.
+   */
+  def recentlyAuthenticated(now: Instant, window: java.time.Duration): Boolean = via match {
+    case AuthVia.Session => window.isZero || authTime.exists(t => !t.plus(window).isBefore(now))
+    case _: AuthVia.ApiKey => true
+  }
 
   /** 更新系の操作ができるか（read スコープだけのキーは不可）。 */
   def canWrite: Boolean = via match {

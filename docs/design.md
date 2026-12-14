@@ -46,6 +46,15 @@ stoutouwai は、チームのためのシークレットの管理サービスで
   人と同じく、金庫のメンバーに加えた役割（か、システム管理者にした場合はすべての金庫の管理）で使う。IdP の sub と重なっても、ログインには使わせない。
 - API キー・アクセストークンの発行は、画面のセッションからだけ（漏れたキーから、キーを失効させても残るキー・トークンを作らせない）。
 - 個人の API キーは有効期限が要り（365 日まで）、持ち主が 30 日 IdP からログインしていなければ使えない。セッションは 12 時間。
+- 値を返す API（`GET …/secrets/{パス}`・`GET …/env`）は、画面のセッションなら、IdP で本人が最後に認証してから `REAUTH_MINUTES`（既定 15 分）以内であることを求める
+  （`AuthSession.recentlyAuthenticated`。足りなければ `ReauthRequired` = `STOUTOUWAI-1026`・403）。
+  - 認証の時刻は `session.auth_time`。ログインのときの ID トークンの `auth_time`（lib の `Identity.authTime`）を持つ。無い IdP ではログインの時刻、開発用のログインもログインの時刻。
+    V5 の前のセッションは、持っていた ID トークンの `auth_time` を写した（読めなければ空 = 再認証を求める）。
+  - 画面（`Api.handle`）はこのコードを受けると、確かめてから `/auth/login?prompt=login&returnTo=<今の画面>` へ移す。
+    サーバーは `prompt=login` のときに `max_age=0` も IdP に渡す（`AuthRoutes.reauthIdp`）。ログインし直すと、前のセッションは消して新しく発行する。
+  - API キー・金庫のアクセストークンには求めない（ブラウザの外のプログラムが使うもので、再認証ができない）。
+- セッションには ID トークンそのものを置かず、`session.sso_claims` に要る項目（iss・aud・sub・`sbirds_*`）だけを置く（lib の `LoginResult.sessionClaims`）。
+  IdP からのログアウトには `id_token_hint` を渡さない（`client_id` で知らせる）。
   IdP のグループはログインのときに写すので、IdP での変更は遅くとも次のログインで反映される。
 - 断った操作は監査ログに `access.denied` で残す（金庫の管理者が、探りを入れられたことに気づけるように）。
 

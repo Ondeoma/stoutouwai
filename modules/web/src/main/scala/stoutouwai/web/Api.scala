@@ -1,7 +1,10 @@
 package stoutouwai.web
 
 import io.circe.*
+import io.circe.parser.parse
 import io.circe.syntax.*
+import org.scalajs.dom
+import sbirds.web.{ApiError, Dialog}
 import stoutouwai.shared.*
 
 import java.util.UUID
@@ -10,6 +13,25 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 /** バックエンドの REST API（共通部分は sbirds-lib の ApiBase）. */
 object Api extends sbirds.web.ApiBase {
+
+  /**
+   * 値の表示・コピーの前に再認証が要る（Reauth.Code の 403）ときは、確かめてから IdP（sruru）でログインし直させ、今の画面に戻る.
+   * 呼び出し元には ApiError(401) を返す（Toasts は 401 を知らせないので、確認の画面だけを出す）.
+   */
+  override protected def handle(res: dom.Response): Future[Option[Json]] =
+    if (res.status != 403) super.handle(res)
+    else
+      res.clone().text().toFuture.recover(_ => "").flatMap { t =>
+        val code = parse(t).toOption.flatMap(_.hcursor.get[String]("code").toOption)
+        if (!code.contains(Reauth.Code)) super.handle(res)
+        else {
+          val back = dom.window.location.pathname + dom.window.location.search
+          Dialog.confirm("値を見る・コピーするには、もう一度ログインして本人であることを確かめてください。", "ログインし直す", danger = false) {
+            dom.window.location.href = "/auth/login?prompt=login&returnTo=" + enc(back)
+          }
+          Future.failed(ApiError(401, "もう一度ログインしてください"))
+        }
+      }
 
   // ---------------------------------------------------------------- 認証・自分
 

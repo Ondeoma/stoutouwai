@@ -7,11 +7,14 @@ import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.headers.Authorization
+import org.http4s.implicits.*
 import sbirds.auth.Crypto
 import stoutouwai.core.{Keyring, User}
 import stoutouwai.db.*
 
+import java.time.Instant
 import java.util.UUID
+import scala.concurrent.duration.Duration
 
 /** REST API を、ルートを通して確かめる（DB が要る）。 */
 class ApiSpec extends DbSuite {
@@ -211,7 +214,7 @@ class ApiSpec extends DbSuite {
     for {
       u <- newUser(e.users, "トークンを作る人")
       k <- key(e, u)
-      ck <- e.sess.issue(u)
+      ck <- e.sess.issue(u, None, Instant.now())
       _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
       _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> other.asJson)))
       _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", k, Some(Json.obj("value" -> "pa".asJson)))
@@ -298,7 +301,7 @@ class ApiSpec extends DbSuite {
       onlyOld <- call(env(xa, old), Method.GET, s"/api/vaults/$v/secrets/A", k)
       // 親鍵が漏れたときに備え、金庫の鍵（DEK）そのものを作り直す. 前の DEK では読めなくなる
       e3 = env(xa, new Keyring(Array.fill(32)(4.toByte), Nil))
-      ck <- e3.sess.issue(u)
+      ck <- e3.sess.issue(u, None, Instant.now())
       _ <- call(e3, Method.PUT, s"/api/vaults/$v/secrets/A", k, Some(Json.obj("value" -> "after".asJson)))
       rotateByKey <- call(e3, Method.POST, s"/api/vaults/$v/rotate-key", k)
       rotated <- web(e3, Method.POST, s"/api/vaults/$v/rotate-key", ck)
@@ -325,7 +328,7 @@ class ApiSpec extends DbSuite {
     val e = env(xa)
     for {
       u <- newUser(e.users, "鍵の人")
-      ck <- e.sess.issue(u)
+      ck <- e.sess.issue(u, None, Instant.now())
       post = (body: Json) =>
         e.app.run(Request[IO](Method.POST, Uri.unsafeFromString("/api/me/api-keys"))
           .addCookie(cfg.cookieName, ck.content).putHeaders("Origin" -> cfg.publicUrl).withEntity(body)).map(_.status)
@@ -362,8 +365,8 @@ class ApiSpec extends DbSuite {
       _ <- e.users.update(adm.id, Some(true), None)
       adm2 <- e.users.find(adm.id).map(_.get)
       plain <- newUser(e.users, "ふつうの人")
-      ckAdm <- e.sess.issue(adm2)
-      ckPlain <- e.sess.issue(plain)
+      ckAdm <- e.sess.issue(adm2, None, Instant.now())
+      ckPlain <- e.sess.issue(plain, None, Instant.now())
       post = (ck: org.http4s.ResponseCookie, path: String, body: Json) =>
         e.app.run(Request[IO](Method.POST, Uri.unsafeFromString(path))
           .addCookie(cfg.cookieName, ck.content).putHeaders("Origin" -> cfg.publicUrl).withEntity(body))
@@ -429,7 +432,7 @@ class ApiSpec extends DbSuite {
     val e = env(xa)
     for {
       u <- newUser(e.users, "両方送る人")
-      ck <- e.sess.issue(u)
+      ck <- e.sess.issue(u, None, Instant.now())
       cookieOnly <- web(e, Method.GET, "/api/me", ck)
       junk <- web(e, Method.GET, "/api/me", ck, extra = List("Authorization" -> "Bearer stoutouwai_vt_xxxxxxxx"))
       basic <- web(e, Method.GET, "/api/me", ck, extra = List("Authorization" -> "Basic dTpw"))
@@ -493,7 +496,7 @@ class ApiSpec extends DbSuite {
     for {
       u <- newUser(e.users, "IdP で外す人")
       k <- key(e, u)
-      ck <- e.sess.issue(u)
+      ck <- e.sess.issue(u, None, Instant.now())
       before <- (call(e, Method.GET, "/api/me", k), web(e, Method.GET, "/api/me", ck)).tupled
       mark = sql"select idp_revoked_at from app_user where id = ${u.id}".query[Option[java.time.Instant]].unique
       _ <- h.revoked(u.sub, "disabled")
@@ -558,5 +561,107 @@ class ApiSpec extends DbSuite {
       on <- Guards(sbirds.http.UserEventRoutes.optional(Some(oidc), handler), cfg).orNotFound.run(req)
       off <- Guards(sbirds.http.UserEventRoutes.optional(None, handler), cfg).orNotFound.run(req)
     } yield assertEquals((on.status, off.status), (Status.Unauthorized, Status.NotFound))
+  }
+
+  /** 署名を確かめない読み取り用の JWT（header.payload.署名）. */
+  private def fakeJwt(claims: Json): String = {
+    def b64(j: Json) = java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(j.noSpaces.getBytes("UTF-8"))
+    s"${b64(Json.obj("alg" -> "RS256".asJson))}.${b64(claims)}.c2lnbmF0dXJl"
+  }
+
+  private val idClaims = Json.obj(
+    "iss" -> "https://sruru.example.com".asJson,
+    "aud" -> "stoutouwai".asJson,
+    "sub" -> "u-1".asJson,
+    "email" -> "secret-mail@example.com".asJson,
+    "nonce" -> "n-1".asJson,
+    "sbirds_apps" -> Json.obj("stui" -> "ストゥイ".asJson),
+    "sbirds_app" -> "金庫".asJson
+  )
+
+  withDb("セッション: ID トークンそのものは持たず、要る項目だけを持つ. 前の版が持った ID トークンでもアプリの一覧を読める") { xa =>
+    val e = env(xa)
+    val jwt = fakeJwt(idClaims)
+    val claims = sbirds.auth.LoginResult(sbirds.auth.Identity("u-1", None, "名前", Nil), jwt).sessionClaims
+    def names(c: String) =
+      e.sess.appNames(Request[IO](Method.GET, uri"/api/me").addCookie(cfg.cookieName, c))
+    for {
+      u <- newUser(e.users, "セッションの人")
+      ck <- e.sess.issue(u, Some(claims), Instant.now())
+      stored <- e.users.sessionClaims(Crypto.sha256(ck.content))
+      n <- names(ck.content)
+      // 前の版（V5 の前）は ID トークンそのものを持っていた
+      old = Crypto.randomToken()
+      _ <- e.users.createSession(Crypto.sha256(old), u.id, Instant.now().plusSeconds(60), Some(jwt), None)
+      oldNames <- names(old)
+      _ <- e.sess.revoke(Request[IO](Method.POST, uri"/auth/logout").addCookie(cfg.cookieName, ck.content))
+      gone <- e.users.sessionClaims(Crypto.sha256(ck.content))
+    } yield {
+      val s = stored.getOrElse(fail("要る項目が保存されていません"))
+      assert(!s.contains(jwt.split('.')(2)) && !s.contains("secret-mail") && !s.contains("nonce"), s)
+      assertEquals(n.get("stui"), Some("ストゥイ"))
+      assertEquals(n.get(sbirds.auth.AppNames.SsoSubject), Some("u-1"))
+      assertEquals(oldNames.get("stui"), Some("ストゥイ"))
+      assertEquals(gone, None)
+    }
+  }
+
+  withDb("値の表示の前の再認証: 画面のセッションは本人の認証が古ければ 403（コード付き）. API キー・アクセストークンは求めない") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    val reauth = stoutouwai.shared.Reauth.Code
+    def code(j: Json) = j.hcursor.get[String]("code").toOption
+    for {
+      u <- newUser(e.users, "再認証の人")
+      k <- key(e, u)
+      _ <- call(e, Method.POST, "/api/vaults", k, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", k, Some(Json.obj("value" -> "va".asJson)))
+      fresh <- e.sess.issue(u, None, Instant.now().minusSeconds(60))
+      stale <- e.sess.issue(u, None, Instant.now().minusSeconds(16 * 60))
+      // V5 の前のセッション（auth_time が分からない）
+      unknown = Crypto.randomToken()
+      _ <- e.users.createSession(Crypto.sha256(unknown), u.id, Instant.now().plusSeconds(60), None, None)
+      freshRead <- web(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", fresh)
+      staleRead <- web(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", stale)
+      staleOld <- web(e, Method.GET, s"/api/vaults/$v/secrets/prod/A?version=1", stale)
+      staleEnv <- web(e, Method.GET, s"/api/vaults/$v/env?prefix=prod/", stale)
+      unknownRead <- web(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", ResponseCookie(cfg.cookieName, unknown))
+      // 値を返さない操作は、そのまま使える
+      staleList <- web(e, Method.GET, s"/api/vaults/$v/secrets", stale)
+      staleWrite <- web(e, Method.PUT, s"/api/vaults/$v/secrets/prod/A", stale, Some(Json.obj("value" -> "vb".asJson)))
+      keyRead <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", k)
+      made <- web(
+        e,
+        Method.POST,
+        s"/api/vaults/$v/tokens",
+        fresh,
+        Some(Json.obj("name" -> "ci".asJson, "pathPrefix" -> "prod/".asJson, "canWrite" -> false.asJson))
+      )
+      tokenRead <- call(e, Method.GET, s"/api/vaults/$v/secrets/prod/A", str(made._2, "token"))
+      // 0 分にすると求めない
+      offRead <- {
+        val vaults = new VaultStore(xa)
+        val off = new SessionAuth(e.users, vaults, cfg.copy(reauthWindow = Duration.Zero))
+        val svc = new VaultService(vaults, e.activity, new Keyring(Keyring.DevKey, Nil))
+        Guards(new SecretRoutes(svc, off).routes, cfg).orNotFound.run(
+          Request[IO](Method.GET, Uri.unsafeFromString(s"/api/vaults/$v/secrets/prod/A"))
+            .addCookie(cfg.cookieName, stale.content).putHeaders("Origin" -> cfg.publicUrl)
+        ).map(_.status)
+      }
+    } yield {
+      assertEquals(str(freshRead._2, "value"), "va")
+      assertEquals((staleRead._1, code(staleRead._2)), (Status.Forbidden, Some(reauth)))
+      assertEquals((staleOld._1, staleEnv._1, unknownRead._1), (Status.Forbidden, Status.Forbidden, Status.Forbidden))
+      assertEquals((staleList._1, staleWrite._1), (Status.Ok, Status.Ok))
+      assertEquals(str(keyRead._2, "value"), "vb")
+      assertEquals(str(tokenRead._2, "value"), "vb")
+      assertEquals(offRead, Status.Ok)
+    }
+  }
+
+  test("再認証のログイン: prompt=login のときだけ IdP に max_age=0 も渡す") {
+    assertEquals(AuthRoutes.withMaxAge(List("prompt" -> "login")), List("prompt" -> "login", "max_age" -> "0"))
+    assertEquals(AuthRoutes.withMaxAge(List("prompt" -> "select_account")), List("prompt" -> "select_account"))
+    assertEquals(AuthRoutes.withMaxAge(Nil), Nil)
   }
 }

@@ -1,6 +1,7 @@
 package stoutouwai.api
 
 import cats.effect.*
+import cats.syntax.all.*
 import org.http4s.*
 import org.http4s.headers.Authorization
 import sbirds.auth.Crypto
@@ -35,7 +36,9 @@ final class SessionAuth(users: UserStore, vaults: VaultStore, cfg: ApiConfig) {
       cookie.hash(req) match {
         case None => IO.pure(None)
         case Some(hash) =>
-          users.findSession(hash, Instant.now()).map(_.map((u, gs) => AuthSession(u, gs, isAdmin(u, gs))))
+          users.findSession(hash, Instant.now()).map(_.map((u, gs, at) =>
+            AuthSession(u, gs, isAdmin(u, gs), authTime = at)
+          ))
       }
 
   /** 呼び出し元: 金庫のアクセストークンか、人（セッション・人の APIキー）. */
@@ -47,12 +50,25 @@ final class SessionAuth(users: UserStore, vaults: VaultStore, cfg: ApiConfig) {
 
   private def bearer(req: Request[IO]): Option[String] = HttpParts.bearer(req).filter(ApiKeys.looksLike)
 
-  def issue(user: User, idToken: Option[String] = None): IO[ResponseCookie] =
-    cookie.issue((hash, expires) => users.createSession(hash, user.id, expires, idToken))
+  /**
+   * セッションを発行する. claims は LoginResult.sessionClaims（開発用のログインでは None）.
+   * authTime は IdP で本人が最後に認証した時刻（今より後の値は今にそろえる）.
+   */
+  def issue(user: User, claims: Option[String], authTime: Instant): IO[ResponseCookie] = {
+    val at = Some(authTime).filter(_.isBefore(Instant.now())).getOrElse(Instant.now())
+    cookie.issue((hash, expires) => users.createSession(hash, user.id, expires, claims, Some(at)))
+  }
+
+  /** 値を表示してよいほど最近に本人が認証したか（AuthSession.recentlyAuthenticated. API キーは常に true）. */
+  def recentlyAuthenticated(s: AuthSession): IO[Boolean] =
+    IO.realTimeInstant.map(now => s.recentlyAuthenticated(now, java.time.Duration.ofMillis(cfg.reauthWindow.toMillis)))
 
   /** sbirds のアプリの表示名（ログインしたときの ID トークンにある. API キーや開発用のログインでは空）. */
-  def appNames(req: Request[IO]): IO[Map[String, String]] = cookie.appNames(req)(users.sessionIdToken)
+  def appNames(req: Request[IO]): IO[Map[String, String]] = cookie.appNames(req)(users.sessionClaims)
 
-  /** セッションを消す. IdP からもログアウトするための id_token（OIDC でログインしていたとき）と、Cookie を消す指示を返す. */
-  def revoke(req: Request[IO]): IO[(Option[String], ResponseCookie)] = cookie.revoke(req)(users.deleteSession)
+  /** 要求の Cookie のセッションを消す（ログインし直したとき. Cookie は新しいもので上書きする）. */
+  def drop(req: Request[IO]): IO[Unit] = cookie.hash(req).traverse_(users.deleteSession)
+
+  /** セッションを消す. Cookie を消す指示を返す. */
+  def revoke(req: Request[IO]): IO[ResponseCookie] = cookie.revoke(req)(users.deleteSession)
 }

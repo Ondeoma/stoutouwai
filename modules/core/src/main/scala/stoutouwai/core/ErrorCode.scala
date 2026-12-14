@@ -27,6 +27,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case PageNotFound extends ErrorCode("STOUTOUWAI-1023", 404, "ページが見つかりません")
   case TokenNotAllowed extends ErrorCode("STOUTOUWAI-1024", 403, "アクセストークンでは使えない操作です")
   case PersonalKeyExpiryTooLong extends ErrorCode("STOUTOUWAI-1025", 400, "個人の APIキーの有効期限は365日までにしてください")
+  // 画面はこのコード（stoutouwai.shared.Reauth.Code）を受けて、IdP で再認証させる
+  case ReauthRequired extends ErrorCode(stoutouwai.shared.Reauth.Code, 403, "値を見るには、もう一度ログインして本人であることを確かめてください")
   case VaultNotFound extends ErrorCode("STOUTOUWAI-2001", 404, "金庫が見つかりません")
   case VaultNameInvalid extends ErrorCode("STOUTOUWAI-2002", 400, "金庫の名前は、英小文字・数字・ハイフンで63文字までにしてください（先頭は英小文字か数字）")
   case VaultNameTaken extends ErrorCode("STOUTOUWAI-2003", 409, "同じ名前の金庫があります")

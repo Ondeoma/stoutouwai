@@ -13,6 +13,8 @@ final case class ApiConfig(adminGroups: Set[String],
                            sessionTtl: FiniteDuration = 12.hours,
                            // 人の APIキーは、持ち主がこの日数の間に IdP からログインしていなければ使えない（0 なら確かめない）
                            keyIdleDays: Int = 30,
+                           // 値を表示する（復号して返す）前に求める、IdP で本人が最後に認証してからの時間（画面のセッションだけ. 0 なら求めない）
+                           reauthWindow: FiniteDuration = 15.minutes,
                            cookieName: String = "stoutouwai_session",
                            devLogin: Boolean = false,
                            timezone: String = "Asia/Tokyo",

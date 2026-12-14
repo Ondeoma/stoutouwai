@@ -63,6 +63,16 @@ trait RouteSupport extends RouteHelpers {
       case Some(c @ Caller.Token(t)) => sbirds.observe.Telemetry.withUser(s"token:${t.id}", t.name)(f(c))
     }
 
+  /**
+   * 値を表示する（復号して返す）前の確かめ: 画面のセッションは、IdP で本人が最後に認証してから ApiConfig.reauthWindow 以内であること.
+   * 足りなければ ReauthRequired（403. 画面はそれを受けて IdP で再認証させる）. API キー・金庫のアクセストークンは確かめない.
+   */
+  protected def recentAuth(c: Caller)(f: => IO[Response[IO]]): IO[Response[IO]] = c match {
+    case Caller.Person(s) =>
+      sessions.recentlyAuthenticated(s).flatMap(ok => if ok then f else err(ErrorCode.ReauthRequired))
+    case _: Caller.Token => f
+  }
+
   /** システム管理者のみ（APIキーは admin スコープが必要）。 */
   protected def admin(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => if s.canAdmin then f(s) else err(ErrorCode.AdminOnly))

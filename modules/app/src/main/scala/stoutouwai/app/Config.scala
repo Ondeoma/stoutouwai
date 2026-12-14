@@ -8,6 +8,8 @@ import stoutouwai.core.Keyring
 import sbirds.auth.OidcConfig
 import sbirds.http.RateLimitConfig
 
+import scala.concurrent.duration.*
+
 /** 設定は環境変数から読む。 */
 object Config {
 
@@ -71,7 +73,9 @@ object Config {
           // ログインしなくても使える入口の、IP ごとの1分あたりの回数（0 なら制限しない）
           rateLimit = rate,
           // 人の APIキーを使える、最後の IdP からのログインからの日数（0 なら確かめない）
-          keyIdleDays = int("API_KEY_IDLE_DAYS").getOrElse(30)
+          keyIdleDays = int("API_KEY_IDLE_DAYS").getOrElse(30),
+          // 値の表示・コピーの前に求める、IdP で本人が最後に認証してからの分（0 なら求めない）
+          reauthWindow = int("REAUTH_MINUTES").filter(_ >= 0).getOrElse(15).minutes
         ),
         staticDir = opt("STATIC_DIR"),
         keyring = new Keyring(master, previous),

@@ -28,8 +28,9 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
   private def getSecrets(req: Request[IO], name: String): IO[Response[IO]] =
     callerOf(req)(c => okJson(svc.secrets(name, c, param(req, "prefix").getOrElse(""))))
 
+  /** 値を返す（画面のセッションは最近の再認証が要る）. */
   private def getSecret(req: Request[IO], name: String, p: String): IO[Response[IO]] =
-    callerOf(req)(c => okJson(svc.read(name, c, p, param(req, "version").flatMap(_.toIntOption))))
+    callerOf(req)(c => recentAuth(c)(okJson(svc.read(name, c, p, param(req, "version").flatMap(_.toIntOption)))))
 
   private def putSecret(req: Request[IO], name: String, p: String): IO[Response[IO]] =
     callerOf(req)(c => body[PutSecretReq](req)(r => okJson(svc.put(name, c, p, r))))
@@ -52,14 +53,20 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
   private def postRestore(req: Request[IO], name: String, p: String): IO[Response[IO]] =
     callerOf(req)(c => body[RestoreReq](req)(r => okJson(svc.restore(name, c, p, r.version))))
 
+  /** 値をまとめて返す（画面のセッションは最近の再認証が要る）. */
   private def getEnv(req: Request[IO], name: String): IO[Response[IO]] =
     callerOf(req)(c =>
-      respond(svc.env(name, c, param(req, "prefix").getOrElse(""), param(req, "format").getOrElse("dotenv"))) {
+      recentAuth(c)(respond(svc.env(
+        name,
+        c,
+        param(req, "prefix").getOrElse(""),
+        param(req, "format").getOrElse("dotenv")
+      )) {
         (fmt, text) =>
           val t = if fmt.json then `Content-Type`(MediaType.application.json)
           else `Content-Type`(MediaType.text.plain, Charset.`UTF-8`)
           // 本文はそのままの文字列で返す（JSON の文字列として引用しない）
           IO.pure(Response[IO](Status.Ok).withEntity(text)(using EntityEncoder.stringEncoder).withContentType(t))
-      }
+      })
     )
 }

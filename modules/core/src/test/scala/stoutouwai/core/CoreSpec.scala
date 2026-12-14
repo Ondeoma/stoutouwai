@@ -155,4 +155,20 @@ class CoreSpec extends FunSuite {
     assertEquals(Rules.folder("prod/db/PASSWORD"), "prod/db/")
     assertEquals(Rules.folder("TOP"), "")
   }
+
+  test("値の表示の前の再認証: 画面のセッションは本人の認証から決めた時間以内だけ. API キーは求めない") {
+    val now = java.time.Instant.parse("2026-12-14T00:00:00Z")
+    val window = java.time.Duration.ofMinutes(15)
+    val u = User(UUID.randomUUID(), "s", "名前", None, None, false, false, "Asia/Tokyo")
+    def at(min: Long) = AuthSession(u, Nil, false, authTime = Some(now.minusSeconds(min * 60)))
+    assert(at(14).recentlyAuthenticated(now, window))
+    assert(at(15).recentlyAuthenticated(now, window))
+    assert(!at(16).recentlyAuthenticated(now, window))
+    assert(!AuthSession(u, Nil, false).recentlyAuthenticated(now, window), "認証の時刻が分からなければ求める")
+    assert(at(60).recentlyAuthenticated(now, java.time.Duration.ZERO), "0 なら求めない")
+    assert(AuthSession(u, Nil, false, AuthVia.ApiKey(UUID.randomUUID(), Set(Scope.Read))).recentlyAuthenticated(
+      now,
+      window
+    ))
+  }
 }

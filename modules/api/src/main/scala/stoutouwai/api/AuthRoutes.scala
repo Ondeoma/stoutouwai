@@ -33,7 +33,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
 
   /** OIDC のログインの流れ（sbirds.http.OidcLoginFlow）に差し込む、stoutouwai の部分。 */
   private val flow = new OidcLoginFlow.Host[LoginResult] {
-    val idp = oidc.map(OidcLoginFlow.Idp(_))
+    val idp = oidc.map(AuthRoutes.reauthIdp)
     // state をこのブラウザの Cookie にも入れ、戻ってきたときに照合する（他人のログインを踏ませる攻撃を防ぐ）
     val cookie = OidcLoginFlow.StateCookie(
       "stoutouwai_login_state",
@@ -85,20 +85,21 @@ final class AuthRoutes(oidc: Option[OidcClient],
           case None => err(ErrorCode.LoginFailed) // サービスアカウントと同じ sub
           case Some(u) if u.disabled => err(ErrorCode.UserDisabled)
           case Some(u) =>
-            users.syncGroups(u.id, res.identity.groups) *>
-              AuthRoutes.this.loggedIn(u, "web", Some(res.idToken)).flatMap(c =>
-                AuthRoutes.this.redirect(back, Some(c))
-              )
+            // ID トークンそのものは持たず、要る項目（sessionClaims）と本人が認証した時刻だけを持つ.
+            // auth_time が無い IdP では、ログインの時刻を使う（sruru は必ず付ける）
+            users.syncGroups(u.id, res.identity.groups) *> sessions.drop(req) *>
+              IO.realTimeInstant.flatMap(now =>
+                AuthRoutes.this.loggedIn(u, "web", Some(res.sessionClaims), res.identity.authTime.getOrElse(now))
+              ).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
         }
       } yield r
   }
 
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, s"${cfg.publicUrl.stripSuffix("/")}/").flatMap { to =>
-          Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
-        }
+    sessions.revoke(req).flatMap { c =>
+      OidcLoginFlow.logoutRedirect(oidc, s"${cfg.publicUrl.stripSuffix("/")}/").flatMap { to =>
+        Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
+      }
     }
 
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =
@@ -124,7 +125,9 @@ final class AuthRoutes(oidc: Option[OidcClient],
     for {
       _ <- users.update(u0.id, Option.when(admin)(true), None)
       u <- users.find(u0.id).map(_.getOrElse(u0))
-      ck <- loggedIn(u, "web")
+      // 開発用のログインには IdP が無いので、ログインの時刻を本人が認証した時刻にする
+      now <- IO.realTimeInstant
+      ck <- loggedIn(u, "web", None, now)
       r <- Ok(Json.obj("redirect" -> safeReturn(returnTo).asJson)).map(_.addCookie(ck))
     } yield r
 
@@ -136,10 +139,37 @@ final class AuthRoutes(oidc: Option[OidcClient],
     sbirds.shared.SafePath.orElse(s)
 
   /** ログインした: セッションを発行する。 */
-  private def loggedIn(u: User, via: String, idToken: Option[String] = None): IO[ResponseCookie] =
-    sessions.issue(u, idToken).flatTap(_ =>
+  private def loggedIn(u: User, via: String, claims: Option[String], authTime: java.time.Instant): IO[ResponseCookie] =
+    sessions.issue(u, claims, authTime).flatTap(_ =>
       activity.audit(Some(u.id), via, "auth.login", None, Json.obj()) *>
         sbirds.observe.Metrics.count("stoutouwai.logins", "via" -> via)
     )
 
+}
+
+object AuthRoutes {
+
+  /**
+   * 画面が再認証を求めるとき（`/auth/login?prompt=login`）は、IdP に `max_age=0` も付ける
+   * （本人にもう一度認証させ、戻ってきた ID トークンの auth_time を新しくする）.
+   */
+  def reauthIdp(o: OidcClient): OidcLoginFlow.Idp[LoginResult] = {
+    val base = OidcLoginFlow.Idp(o)
+    new OidcLoginFlow.Idp[LoginResult] {
+      def authorizationUri(state: String, verifier: String, nonce: String): IO[Uri] =
+        base.authorizationUri(state, verifier, nonce)
+      override def authorizationUri(state: String,
+                                    verifier: String,
+                                    nonce: String,
+                                    extra: List[(String, String)]): IO[Uri] =
+        base.authorizationUri(state, verifier, nonce, withMaxAge(extra))
+      def authenticate(code: String, verifier: String, nonce: String, now: java.time.Instant): IO[LoginResult] =
+        base.authenticate(code, verifier, nonce, now)
+    }
+  }
+
+  /** prompt=login のときは max_age=0 を足す. */
+  def withMaxAge(extra: List[(String, String)]): List[(String, String)] =
+    if extra.contains("prompt" -> "login") && !extra.exists(_._1 == "max_age") then extra :+ ("max_age" -> "0")
+    else extra
 }
