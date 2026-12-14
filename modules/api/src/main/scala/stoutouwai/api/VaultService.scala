@@ -143,6 +143,31 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     _ <- audit(Caller.Person(s), v, "vault.delete", Some(name))
   } yield ()).value
 
+  /** 戻せる（消してから Rules.DeletedKeepDays 日以内の）金庫のうち、自分が管理の役割を持つもの（システム管理者はすべて）. */
+  def deletedVaults(s: AuthSession): IO[List[DeletedVaultDto]] =
+    store.deletedVaults(s.user.id, s.isAdmin).map(_.collect {
+      case (d, rs) if VaultService.decide(Caller.Person(s), d.id, rs, VaultRole.Admin, None).isRight => d
+    })
+
+  /**
+   * 消した金庫を戻す（消すときと同じく、その金庫の管理の役割の人. システム管理者を含む）. 値は返さないので再認証は求めない.
+   * 失効させたアクセストークンは戻さない.
+   */
+  def undelete(id: UUID, s: AuthSession): Res[VaultDto] = {
+    val c = Caller.Person(s)
+    (for {
+      v <- EitherT.fromOptionF(store.findDeletedVault(id), AppError(ErrorCode.VaultNotFound, None))
+      rs <- lift(store.roles(v.id, s.user.id))
+      role <- VaultService.decide(c, v.id, rs, VaultRole.Admin, None) match {
+        case Right(r) => EitherT.rightT[IO, AppError](r)
+        case Left(code) => denied[String](c, Some(v), v.name, VaultRole.Admin, code)
+      }
+      _ <- EitherT(store.undeleteVault(v.id)).leftMap(AppError(_, None))
+      _ <- audit(c, v, "vault.undelete", Some(v.name))
+      d <- dto(v, role)
+    } yield d).value
+  }
+
   // ---------------------------------------------------------------- メンバー
 
   def members(name: String, s: AuthSession): Res[List[MemberDto]] = (for {
@@ -259,6 +284,20 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     (ver, _) <- attempt(store.writeVersion(v.id, path, None, c.label, sealWith(v, value)))
     _ <- audit(c, v, "secret.restore", Some(path), Json.obj("from" -> version.asJson, "version" -> ver.asJson))
     dto <- secretDto(v, path, Some(ver))
+  } yield dto).value
+
+  /** 戻せる（消してから Rules.DeletedKeepDays 日以内の）シークレット（金庫の管理の役割の人だけ. 値は含まない）. */
+  def deletedSecrets(name: String, s: AuthSession): Res[List[DeletedSecretDto]] = (for {
+    (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
+    xs <- lift(store.deletedSecrets(v.id))
+  } yield xs).value
+
+  /** 消したシークレットを、版の履歴ごと戻す（金庫の管理の役割の人だけ. 値は返さないので再認証は求めない）. */
+  def undeleteSecret(name: String, s: AuthSession, id: UUID): Res[SecretDto] = (for {
+    (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
+    path <- EitherT(store.undeleteSecret(v.id, id, s.user.name)).leftMap(AppError(_, None))
+    _ <- audit(Caller.Person(s), v, "secret.undelete", Some(path), Json.obj("secretId" -> id.asJson))
+    dto <- secretDto(v, path)
   } yield dto).value
 
   /** 前の版を消す（誤って入れた値・漏れた値を消す. 金庫の管理の役割の人だけ）. 今の版は消せない. */

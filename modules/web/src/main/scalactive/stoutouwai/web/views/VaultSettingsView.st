@@ -6,7 +6,7 @@ import org.scalajs.dom
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// 金庫の設定: 説明・メンバー（人・グループと役割）・アクセストークン・監査ログ・削除. メンバーの一覧のほかは管理者だけ
+// 金庫の設定: 説明・メンバー（人・グループと役割）・アクセストークン・消したシークレット・監査ログ・削除. メンバーの一覧のほかは管理者だけ
 case class Props(name: String)
 
 /** 編集中のメンバー（人かグループのどちらか）. */
@@ -32,6 +32,7 @@ case class State(vault: RV[Option[VaultDto]] = RV(None),
                  tokenDays: RV[String] = RV("90"),
                  createToken: ActionState = useAction(),
                  created: RV[Option[CreatedVaultTokenDto]] = RV(None),
+                 deleted: RV[List[DeletedSecretDto]] = RV(Nil),
                  audit: RV[List[AuditDto]] = RV(Nil),
                  auditLoaded: RV[Boolean] = RV(false))
 
@@ -48,7 +49,7 @@ def load(s: State, props: Props): Unit =
     s.vault := Some(v); s.description := v.description
     loadMembers(s, props)
     if (v.role == VaultRole.Admin) {
-      loadTokens(s, props); loadAudit(s, props)
+      loadTokens(s, props); loadAudit(s, props); loadDeleted(s, props)
       // 接頭辞の候補（今あるフォルダー）
       Api.secrets(props.name).foreach(xs => s.folders := xs.flatMap(x => folders(x.path)).distinct.sorted)
     }
@@ -67,6 +68,7 @@ def setRows(s: State, ms: List[MemberDto]): Unit = {
   s.members := rows; s.original := rows
 }
 def loadTokens(s: State, props: Props): Unit = Toasts.report(Api.tokens(props.name))(s.tokens := _)
+def loadDeleted(s: State, props: Props): Unit = Toasts.report(Api.deletedSecrets(props.name))(s.deleted := _)
 def loadAudit(s: State, props: Props): Unit = Toasts.report(Api.vaultAudit(props.name)) { a => s.audit := a; s.auditLoaded := true }
 
 def isAdmin(s: State) = s.vault.mapC(_.exists(_.role == VaultRole.Admin))
@@ -171,6 +173,15 @@ def onceNote(props: Props): String =
 def scope(t: VaultTokenDto): String = if (t.pathPrefix.isEmpty) "すべてのパス" else t.pathPrefix
 def access(t: VaultTokenDto): String = if (t.canWrite) "読み書き" else "読み取り"
 
+// ---------------------------------------------------------------- 消したシークレット
+
+def undelete(s: State, props: Props, x: DeletedSecretDto): Unit =
+  Dialog.confirm(s"${x.path} を戻しますか？ 消したときの値と版の履歴が戻り、アクセストークンからも読めるようになります。", "戻す", danger = false) {
+    Toasts.report(Api.undeleteSecret(props.name, x.id)) { d =>
+      Toasts.show(s"${d.path} を戻しました（版 ${d.version}）"); loadDeleted(s, props); loadAudit(s, props)
+    }
+  }
+
 // ---------------------------------------------------------------- 鍵の作り直し・削除
 
 def rotateKey(props: Props): Unit =
@@ -181,7 +192,7 @@ def rotateKey(props: Props): Unit =
   }
 
 def deleteVault(s: State, props: Props): Unit =
-  Dialog.prompt(s"金庫「${props.name}」を消します。シークレット・版の履歴はすべて読めなくなり、アクセストークンも失効します（7日たつと完全に消えます）。確かめるため、金庫の名前を入れてください。", ok = "消す", danger = true, placeholder = props.name) { typed =>
+  Dialog.prompt(s"金庫「${props.name}」を消します。シークレット・版の履歴はすべて読めなくなり、アクセストークンも失効します（${Rules.DeletedKeepDays} 日の間は、金庫の一覧から戻せます）。確かめるため、金庫の名前を入れてください。", ok = "消す", danger = true, placeholder = props.name) { typed =>
     if (typed.trim != props.name) Toasts.show("名前が違うため、消しませんでした", error = true)
     else Toasts.report(Api.deleteVault(props.name)) { _ => Toasts.show(s"金庫「${props.name}」を消しました"); Router.go("/") }
   }
@@ -198,6 +209,7 @@ def deleteVault(s: State, props: Props): Unit =
     <nav v-if="isAdmin(s)" class="jump small" aria-label="この画面の中の移動">
       <button class="ghost small" @click='jump("members")'>メンバー</button>
       <button class="ghost small" @click='jump("tokens")'>アクセストークン</button>
+      <button class="ghost small" @click='jump("deleted")'>消したシークレット</button>
       <button class="ghost small" @click='jump("audit")'>監査ログ</button>
       <button class="ghost small" @click='jump("danger")'>金庫を消す</button>
     </nav>
@@ -288,6 +300,25 @@ def deleteVault(s: State, props: Props): Unit =
       </div>
     </section>
 
+    <section v-if="isAdmin(s)" id="deleted" class="panel">
+      <div class="row"><h2 class="grow">消したシークレット</h2><button class="small" @click="loadDeleted(s, props)">読み直す</button></div>
+      <p class="muted small">消してから {{ Rules.DeletedKeepDays }} 日の間は、値と版の履歴ごと戻せます。同じパスのシークレットが今あるときは、それを消してから戻してください。</p>
+      <div class="table-wrap">
+        <table class="list">
+          <thead><tr><th>パス</th><th>消した日時</th><th>戻せる期限</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="x in s.deleted" :key="x.id">
+              <td><code>{{ x.path }}</code><div class="muted small">{{ x.description }}</div></td>
+              <td class="small nowrap" :title="Fmt.dateTime(x.deletedAt)">{{ Fmt.ago(x.deletedAt) }}</td>
+              <td class="small nowrap">{{ Fmt.dateTime(x.purgeAt) }}</td>
+              <td class="actions"><button class="small" @click="undelete(s, props, x)" :aria-label='s"${x.path} を戻す"'>戻す</button></td>
+            </tr>
+            <tr v-if="s.deleted.mapC(_.isEmpty)"><td colspan="4" class="muted">戻せるシークレットはありません</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section v-if="isAdmin(s)" id="audit" class="panel">
       <div class="row"><h2 class="grow">監査ログ</h2><button class="small" @click="loadAudit(s, props)">読み直す</button></div>
       <p class="muted small">値を見た・取り出した・変えた記録です（値そのものは残しません）。新しい順に 200 件まで。</p>
@@ -303,7 +334,7 @@ def deleteVault(s: State, props: Props): Unit =
 
     <section v-if="isAdmin(s)" id="danger" class="panel danger-zone">
       <h2>金庫を消す</h2>
-      <p class="muted small">シークレット・版の履歴・アクセストークンをまとめて消します。消した後、7 日の間はシステム管理者がデータベースから戻せます。</p>
+      <p class="muted small">シークレット・版の履歴・アクセストークンをまとめて消します。消した後、{{ Rules.DeletedKeepDays }} 日の間は、金庫の管理者（システム管理者を含む）が金庫の一覧から戻せます（失効したアクセストークンは戻りません）。</p>
       <button class="danger" @click="deleteVault(s, props)">金庫「{{ props.name }}」を消す</button>
     </section>
   </div>

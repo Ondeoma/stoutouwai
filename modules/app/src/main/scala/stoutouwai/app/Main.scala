@@ -143,9 +143,6 @@ object Main extends IOApp.Simple {
   def rateLimited(routes: HttpRoutes[IO], cfg: ApiConfig): HttpRoutes[IO] =
     sbirds.http.RateLimit.standard(routes, cfg.rateLimit, ErrorCode.TooManyRequests)()
 
-  /** 消したものを残す日数（誤って消したときに DB から戻せるよう. 漏れた値を早く消すため短めにする）。 */
-  private val PurgeDays = 7
-
   /** 期限切れのセッション・消した金庫とシークレット（7日後）・監査ログ（2年後）を消し、金庫の鍵を今の親鍵にそろえる（1ノードだけ）。 */
   private def purgeLoop(users: UserStore,
                         vaults: VaultStore,
@@ -153,7 +150,8 @@ object Main extends IOApp.Simple {
                         lock: JobLock,
                         svc: VaultService): IO[Unit] =
     Periodic.run(10.minutes, 1.hour, ErrorCode.PurgeFailed)(lock.exclusive("purge", 50.minutes)(
-      IO.realTimeInstant.flatMap(users.purgeExpired) *> vaults.purgeDeleted(PurgeDays).void *>
+      IO.realTimeInstant.flatMap(users.purgeExpired) *>
+        vaults.purgeDeleted(stoutouwai.shared.Rules.DeletedKeepDays).void *>
         activity.purgeAudit(730).void
     ) *>
       // 親鍵の入れ替えの途中（古い設定のノードが残っている間）に作られた金庫の鍵も、後から今の親鍵で暗号化し直す

@@ -181,7 +181,7 @@ def save(s: State, props: Props): Unit = if (canSave(s).v) {
 }
 
 def remove(s: State, props: Props, x: SecretDto): Unit =
-  Dialog.confirm(s"${x.path} を消しますか？ 使っているサーバー・CI は値を取り出せなくなります。（7 日たつと、版の履歴ごと完全に消えます）", "消す") {
+  Dialog.confirm(s"${x.path} を消しますか？ 使っているサーバー・CI は値を取り出せなくなります。（${Rules.DeletedKeepDays} 日の間は、金庫の管理者が設定の画面から戻せます。過ぎると版の履歴ごと完全に消えます）", "消す") {
     Toasts.report(Api.deleteSecret(props.name, x.path)) { _ => hide(s, x.path); Toasts.show(s"${x.path} を消しました"); reload(s, props) }
   }
 

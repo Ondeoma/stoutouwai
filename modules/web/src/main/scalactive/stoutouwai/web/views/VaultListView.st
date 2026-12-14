@@ -5,7 +5,7 @@ import stoutouwai.shared.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// 金庫の一覧と作成
+// 金庫の一覧と作成・消した金庫を戻す
 case class State(vaults: RV[List[VaultDto]] = RV(Nil),
                  loaded: RV[Boolean] = RV(false),
                  q: RV[String] = RV(""),
@@ -14,13 +14,23 @@ case class State(vaults: RV[List[VaultDto]] = RV(Nil),
                  creating: RV[Boolean] = RV(false),
                  name: RV[String] = RV(""),
                  description: RV[String] = RV(""),
-                 create: ActionState = useAction())
+                 create: ActionState = useAction(),
+                 // 戻せる金庫（自分が管理の役割を持つもの）
+                 deleted: RV[List[DeletedVaultDto]] = RV(Nil))
 
 def initState() = State()
 
 def mounted(s: State): Unit = { pageTitle("金庫"); load(s) }
 
-def load(s: State): Unit = Toasts.report(Api.vaults()) { vs => s.vaults := vs; s.loaded := true }
+def load(s: State): Unit = {
+  Toasts.report(Api.vaults()) { vs => s.vaults := vs; s.loaded := true }
+  Toasts.report(Api.deletedVaults())(s.deleted := _)
+}
+
+def undelete(s: State, d: DeletedVaultDto): Unit =
+  Dialog.confirm(s"金庫「${d.name}」を戻しますか？ シークレット・版の履歴・メンバーが戻ります。失効したアクセストークンは戻らないので、必要なら発行し直してください。", "戻す", danger = false) {
+    Toasts.report(Api.undeleteVault(d.id)) { v => Toasts.show(s"金庫「${v.name}」を戻しました"); load(s) }
+  }
 
 def shown(s: State) = computed {
   val q = s.q.v.trim.toLowerCase
@@ -106,6 +116,24 @@ def roleClass(r: String): String = if (r == VaultRole.Admin) "badge ok" else "ba
       <p class="muted small">ほかの人の金庫を使うときは、その金庫の管理者にメンバーに加えてもらってください。</p>
     </div>
 
+    <details v-if="s.deleted.mapC(_.nonEmpty)" class="deleted">
+      <summary>消した金庫（{{ s.deleted.mapC(_.size) }}）</summary>
+      <p class="muted small">消してから {{ Rules.DeletedKeepDays }} 日の間は、管理の役割の人が戻せます。同じ名前の金庫が今あるときは、それを消してから戻してください。</p>
+      <div class="table-wrap">
+        <table class="list">
+          <thead><tr><th>名前</th><th>消した日時</th><th>戻せる期限</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="d in s.deleted" :key="d.id">
+              <td><code>{{ d.name }}</code><div class="muted small">シークレット {{ d.secrets }} 件{{ if (d.description.isEmpty) "" else " ・ " + d.description }}</div></td>
+              <td class="small nowrap" :title="Fmt.dateTime(d.deletedAt)">{{ Fmt.ago(d.deletedAt) }}</td>
+              <td class="small nowrap">{{ Fmt.dateTime(d.purgeAt) }}</td>
+              <td class="actions"><button class="small" @click="undelete(s, d)" :aria-label='s"${d.name} を戻す"'>戻す</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+
     <Modal v-if="s.creating" :onClose="_ => s.creating := false">
       <form @submit.prevent="create(s)">
         <h2>金庫を作る</h2>
@@ -136,6 +164,9 @@ def roleClass(r: String): String = if (r == VaultRole.Admin) "badge ok" else "ba
 .vault:hover, .vault:focus-visible { border-color: var(--accent); }
 .name { word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .desc { min-height: 1.2em; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.deleted { margin-top: 1.5rem; }
+.deleted summary { cursor: pointer; }
+.actions { text-align: right; }
 .start { text-align: left; max-width: 640px; margin: 2rem auto; }
 .start li { margin: .3rem 0; }
 @media (max-width: 720px) { .tools input[type=search] { flex: 1 1 100%; } }

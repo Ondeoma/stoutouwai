@@ -56,6 +56,8 @@ object Api extends sbirds.web.ApiBase {
   def updateVault(name: String, description: String): Future[VaultDto] =
     patch[VaultDto](v(name), UpdateVaultReq(description).asJson)
   def deleteVault(name: String): Future[Unit] = delete(v(name) + query("confirm" -> Some(name)))
+  def deletedVaults(): Future[List[DeletedVaultDto]] = get[List[DeletedVaultDto]]("/api/deleted-vaults")
+  def undeleteVault(id: UUID): Future[VaultDto] = post[VaultDto](s"/api/deleted-vaults/$id/restore")
 
   def members(name: String): Future[List[MemberDto]] = get[List[MemberDto]](v(name) + "/members")
   def setMembers(name: String, ms: List[MemberReq]): Future[List[MemberDto]] =
@@ -71,6 +73,10 @@ object Api extends sbirds.web.ApiBase {
     get[List[VersionDto]](v(name) + "/versions/" + p(path))
   def deleteVersion(name: String, path: String, version: Int): Future[Unit] =
     delete(v(name) + "/versions/" + p(path) + query("version" -> Some(version.toString)))
+  def deletedSecrets(name: String): Future[List[DeletedSecretDto]] =
+    get[List[DeletedSecretDto]](v(name) + "/deleted-secrets")
+  def undeleteSecret(name: String, id: UUID): Future[SecretDto] =
+    post[SecretDto](v(name) + s"/deleted-secrets/$id/restore")
   def rotateKey(name: String): Future[Json] = post[Json](v(name) + "/rotate-key")
   def restore(name: String, path: String, version: Int): Future[SecretDto] =
     post[SecretDto](v(name) + "/restore/" + p(path), RestoreReq(version).asJson)

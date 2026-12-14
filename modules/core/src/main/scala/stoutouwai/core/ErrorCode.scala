@@ -41,6 +41,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case MemberTooMany extends ErrorCode("STOUTOUWAI-2009", 400, "メンバーは200件までです")
   case MemberUserNotFound extends ErrorCode("STOUTOUWAI-2010", 400, "メンバーに指定したユーザーが見つかりません")
   case VaultTooMany extends ErrorCode("STOUTOUWAI-2011", 400, "1人が作れる金庫は100個までです")
+  case VaultRestoreNameTaken
+    extends ErrorCode("STOUTOUWAI-2012", 409, "同じ名前の金庫があるため戻せません（今ある金庫を消してから戻してください）")
   case SecretNotFound extends ErrorCode("STOUTOUWAI-3001", 404, "シークレットが見つかりません")
   case SecretPathInvalid extends ErrorCode("STOUTOUWAI-3002", 400, "パスは、英数字と _ . - の区切りを / でつないで200文字までにしてください")
   case SecretValueTooLarge extends ErrorCode("STOUTOUWAI-3003", 400, "値は64KiBまでにしてください")
@@ -59,6 +61,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case SecretValueRequired extends ErrorCode("STOUTOUWAI-3012", 400, "新しいシークレットには value か generate を指定してください")
   case SecretTooMany extends ErrorCode("STOUTOUWAI-3013", 400, "シークレットは1つの金庫に1000件までです")
   case VersionIsCurrent extends ErrorCode("STOUTOUWAI-3014", 400, "今の版は消せません（値を変えてから消すか、シークレットごと消してください）")
+  case SecretRestorePathTaken
+    extends ErrorCode("STOUTOUWAI-3015", 409, "同じパスのシークレットがあるため戻せません（今あるシークレットを消してから戻してください）")
   case TokenNotFound extends ErrorCode("STOUTOUWAI-4001", 404, "アクセストークンが見つかりません")
   case TokenPathDenied extends ErrorCode("STOUTOUWAI-4002", 403, "このアクセストークンでは、このパスを扱えません")
   case TokenTooMany extends ErrorCode("STOUTOUWAI-4003", 400, "アクセストークンは1つの金庫に100件までです")

@@ -137,6 +137,22 @@ final case class VersionDto(version: Int, createdAt: Timestamp, createdBy: Optio
 
 final case class RestoreReq(version: Int) derives Encoder.AsObject, Decoder
 
+/** 消したシークレット（戻せる間のもの. 値は含まない）. purgeAt は完全に消える日時の目安. */
+final case class DeletedSecretDto(id: UUID,
+                                  path: String,
+                                  description: String,
+                                  version: Int,
+                                  deletedAt: Timestamp,
+                                  purgeAt: Timestamp) derives Encoder.AsObject, Decoder
+
+/** 消した金庫（戻せる間のもの）. purgeAt は完全に消える日時の目安. */
+final case class DeletedVaultDto(id: UUID,
+                                 name: String,
+                                 description: String,
+                                 secrets: Int,
+                                 deletedAt: Timestamp,
+                                 purgeAt: Timestamp) derives Encoder.AsObject, Decoder
+
 // ------------------------------------------------------------------ アクセストークン
 
 final case class VaultTokenDto(id: UUID,
@@ -176,6 +192,9 @@ object Rules {
 
   /** 1 つのシークレットに残す版の数（これより古い版は、新しい版を書いたときに消す）. */
   val MaxVersions = 100
+
+  /** 消した金庫・シークレットを残す日数（その間は戻せる. 漏れた値を早く消すため短めにする）. */
+  val DeletedKeepDays = 7
 
   /** 個人の APIキーの有効期限の上限（日）. サービスアカウントのキーは 3650 日まで. */
   val MaxPersonalKeyDays = 365

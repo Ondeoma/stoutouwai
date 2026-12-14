@@ -8,7 +8,7 @@ import org.http4s.circe.CirceEntityCodec.*
 import stoutouwai.shared.*
 
 /**
- * 金庫・メンバー・アクセストークン・金庫の監査ログ・金庫の鍵の作り直し（人だけ）. シークレットは SecretRoutes.
+ * 金庫・メンバー・アクセストークン・金庫の監査ログ・金庫の鍵の作り直し・消した金庫を戻す（人だけ）. シークレットは SecretRoutes.
  * アクセストークンの発行と鍵の作り直しは、画面のセッションからだけ（漏れた APIキーから、失効させても残るトークンを作らせない）.
  */
 final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends RouteSupport {
@@ -27,6 +27,8 @@ final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends Ro
     case req @ GET -> Root / "api" / "vaults" / name / "audit" => getAudit(req, name)
     case req @ POST -> Root / "api" / "vaults" / name / "rotate-key" => postRotateKey(req, name)
     case req @ POST -> Root / "api" / "admin" / "rotate-keys" => postRotateAllKeys(req)
+    case req @ GET -> Root / "api" / "deleted-vaults" => getDeletedVaults(req)
+    case req @ POST -> Root / "api" / "deleted-vaults" / UuidVar(id) / "restore" => postUndeleteVault(req, id)
   }
 
   private def getVaults(req: Request[IO]): IO[Response[IO]] = authed(req)(s => svc.list(s).flatMap(Ok(_)))
@@ -69,4 +71,11 @@ final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends Ro
     sessionAdmin(req)(s =>
       svc.rotateAllKeys(s).flatMap((done, failed) => Ok(Json.obj("vaults" -> done.asJson, "failed" -> failed.asJson)))
     )
+
+  /** 戻せる金庫（自分が管理の役割を持つもの）. */
+  private def getDeletedVaults(req: Request[IO]): IO[Response[IO]] =
+    authed(req)(s => svc.deletedVaults(s).flatMap(Ok(_)))
+
+  private def postUndeleteVault(req: Request[IO], id: java.util.UUID): IO[Response[IO]] =
+    authed(req)(s => okJson(svc.undelete(id, s)))
 }

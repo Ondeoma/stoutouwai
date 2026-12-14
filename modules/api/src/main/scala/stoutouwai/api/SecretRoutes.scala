@@ -20,6 +20,9 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
     case req @ DELETE -> "api" /: "vaults" /: name /: "versions" /: rest => deleteVersion(req, name, path(rest))
     case req @ POST -> "api" /: "vaults" /: name /: "restore" /: rest => postRestore(req, name, path(rest))
     case req @ GET -> Root / "api" / "vaults" / name / "env" => getEnv(req, name)
+    case req @ GET -> Root / "api" / "vaults" / name / "deleted-secrets" => getDeletedSecrets(req, name)
+    case req @ POST -> Root / "api" / "vaults" / name / "deleted-secrets" / UuidVar(id) / "restore" =>
+      postUndeleteSecret(req, name, id)
   }
 
   private def path(rest: Path): String = rest.segments.map(_.decoded()).mkString("/")
@@ -69,4 +72,12 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
           )
       })
     )
+
+  /** 戻せる（消してから Rules.DeletedKeepDays 日以内の）シークレット（人の金庫の管理の役割だけ）. */
+  private def getDeletedSecrets(req: Request[IO], name: String): IO[Response[IO]] =
+    authed(req)(s => okJson(svc.deletedSecrets(name, s)))
+
+  /** 消したシークレットを戻す（人の金庫の管理の役割だけ）. */
+  private def postUndeleteSecret(req: Request[IO], name: String, id: java.util.UUID): IO[Response[IO]] =
+    authed(req)(s => okJson(svc.undeleteSecret(name, s, id)))
 }

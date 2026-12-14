@@ -105,6 +105,60 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
       sql"update vault_token set revoked_at = now() where vault_id = $vaultId and revoked_at is null".update.run.void
   )
 
+  /**
+   * 消してから days 日以内の金庫（戻せるもの）と、その人の役割（人とグループの両方から）. システム管理者でなければ、役割のある金庫だけ.
+   * 新しく消した順.
+   */
+  def deletedVaults(userId: UUID, isAdmin: Boolean, days: Int = Rules.DeletedKeepDays)
+    : IO[List[(DeletedVaultDto, List[String])]] = tx(
+    sql"""select v.id, v.name, v.description,
+                 coalesce(array_agg(m.role) filter (where m.role is not null), '{}'),
+                 (select count(*)::int from secret s where s.vault_id = v.id and s.deleted_at is null),
+                 v.deleted_at, v.deleted_at + make_interval(days => $days)
+          from vault v
+          left join vault_member m on m.vault_id = v.id and
+            (m.user_id = $userId or m.group_id in (select group_id from group_member where user_id = $userId))
+          where v.deleted_at >= now() - make_interval(days => $days)
+          group by v.id
+          having $isAdmin or count(m.role) > 0
+          order by v.deleted_at desc"""
+      .query[(UUID, String, String, List[String], Int, Instant, Instant)].map((id, n, d, rs, c, da, pa) =>
+        DeletedVaultDto(id, n, d, c, da, pa) -> rs
+      ).to[List]
+  )
+
+  /** 消してから days 日以内の金庫（戻せるもの）. */
+  def findDeletedVault(id: UUID, days: Int = Rules.DeletedKeepDays): IO[Option[Vault]] = tx(
+    sql"""select id, name, description, dek_enc, kek_id from vault
+          where id = $id and deleted_at >= now() - make_interval(days => $days)""".query[Vault].option
+  )
+
+  /**
+   * 消した金庫を戻す（シークレット・版・メンバーは消したときのまま. 失効させたアクセストークンは戻さない）.
+   * 戻せる期間を過ぎていれば VaultNotFound、同じ名前の金庫があれば VaultRestoreNameTaken、
+   * 作った人の金庫が limit 個に達していれば VaultTooMany.
+   */
+  def undeleteVault(id: UUID, days: Int = Rules.DeletedKeepDays, limit: Int = Rules.MaxVaultsPerUser)
+    : IO[Either[ErrorCode, Unit]] = tx(
+    sql"""select name, created_by from vault where id = $id and deleted_at >= now() - make_interval(days => $days)
+          for update""".query[(String, Option[UUID])].option.flatMap {
+      case None => Left(ErrorCode.VaultNotFound).pure[ConnectionIO]
+      case Some((name, by)) =>
+        sql"""select exists(select 1 from vault where name = $name and deleted_at is null),
+                     (select count(*)::int from vault where created_by = $by and deleted_at is null)"""
+          .query[(Boolean, Int)].unique.flatMap {
+            case (true, _) => Left(ErrorCode.VaultRestoreNameTaken).pure[ConnectionIO]
+            case (_, n) if n >= limit => Left(ErrorCode.VaultTooMany).pure[ConnectionIO]
+            case _ =>
+              // 同時に同じ名前で作られたときは、一意の索引で断られる
+              sql"update vault set deleted_at = null, updated_at = now() where id = $id".update.run
+                .attemptSomeSqlState { case doobie.postgres.sqlstate.class23.UNIQUE_VIOLATION =>
+                  ErrorCode.VaultRestoreNameTaken
+                }.map(_.void)
+          }
+    }
+  )
+
   // ---------------------------------------------------------------- メンバー
 
   def members(vaultId: UUID): IO[List[MemberDto]] = tx(
@@ -221,6 +275,40 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
       sql"update secret set deleted_at = now() where id = $secretId".update.run.void
   )
 
+  /** 消してから days 日以内のシークレット（戻せるもの. 値は含まない）. 新しく消した順. */
+  def deletedSecrets(vaultId: UUID, days: Int = Rules.DeletedKeepDays): IO[List[DeletedSecretDto]] = tx(
+    sql"""select id, path, description, current_version, deleted_at, deleted_at + make_interval(days => $days)
+          from secret where vault_id = $vaultId and deleted_at >= now() - make_interval(days => $days)
+          order by deleted_at desc, path""".query[DeletedSecretDto].to[List]
+  )
+
+  /**
+   * 消したシークレットを戻す（版の履歴も戻る）. 戻せる期間を過ぎていれば SecretNotFound、同じパスのシークレットがあれば
+   * SecretRestorePathTaken、金庫のシークレットが maxSecrets 件に達していれば SecretTooMany. 戻り値はパス.
+   * 金庫の行を先にロックする（同じパスへの書き込み〈writeVersion. 金庫の行を for share〉と順に動き、一意の索引に当たらない）.
+   */
+  def undeleteSecret(vaultId: UUID,
+                     secretId: UUID,
+                     by: String,
+                     days: Int = Rules.DeletedKeepDays,
+                     maxSecrets: Int = Rules.MaxSecretsPerVault): IO[Either[ErrorCode, String]] = tx(
+    sql"update vault set updated_at = now() where id = $vaultId".update.run *>
+      sql"""select path from secret where id = $secretId and vault_id = $vaultId
+            and deleted_at >= now() - make_interval(days => $days) for update""".query[String].option.flatMap {
+        case None => Left(ErrorCode.SecretNotFound).pure[ConnectionIO]
+        case Some(path) =>
+          sql"""select exists(select 1 from secret where vault_id = $vaultId and path = $path and deleted_at is null),
+                       (select count(*)::int from secret where vault_id = $vaultId and deleted_at is null)"""
+            .query[(Boolean, Int)].unique.flatMap {
+              case (true, _) => Left(ErrorCode.SecretRestorePathTaken).pure[ConnectionIO]
+              case (_, n) if n >= maxSecrets => Left(ErrorCode.SecretTooMany).pure[ConnectionIO]
+              case _ =>
+                sql"""update secret set deleted_at = null, updated_at = now(), updated_by = $by
+                      where id = $secretId""".update.run.as(Right(path))
+            }
+      }
+  )
+
   /** 前の版を消す（誤って入れた値・漏れた値を消すため）. 今の版は消せない. */
   def deleteVersion(secretId: UUID, version: Int): IO[Either[ErrorCode, Unit]] = tx(
     sql"select current_version from secret where id = $secretId for update".query[Int].unique.flatMap {
@@ -315,7 +403,7 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- 親鍵の入れ替え・掃除
 
-  /** すべての金庫の鍵（消したものも. 消してから本当に消すまでの間も、DB から戻せば読めるようにしておくため）. */
+  /** すべての金庫の鍵（消したものも. 消してから本当に消すまでの間に戻しても読めるようにしておくため）. */
   def allDeks: IO[List[(UUID, String, Array[Byte])]] = tx(
     sql"select id, kek_id, dek_enc from vault".query[(UUID, String, Array[Byte])].to[List]
   )

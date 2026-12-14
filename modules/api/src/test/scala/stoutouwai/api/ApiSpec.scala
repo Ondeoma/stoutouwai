@@ -488,6 +488,81 @@ class ApiSpec extends DbSuite {
     }
   }
 
+  withDb("消したものを戻す: シークレットも金庫も管理の役割の人だけ. 同じ名前があれば断り、監査ログに残す") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    def id(j: Json): String = j.asArray.flatMap(_.headOption).map(str(_, "id")).getOrElse(fail(s"空です: ${j.noSpaces}"))
+    def names(j: Json): List[String] = j.asArray.toList.flatten.map(str(_, "name"))
+    for {
+      a <- newUser(e.users, "管理する人")
+      b <- newUser(e.users, "書く人")
+      ka <- key(e, a)
+      kb <- key(e, b)
+      kaWrite <- key(e, a, List("read", "write"))
+      _ <- call(e, Method.POST, "/api/vaults", ka, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(
+        e,
+        Method.PUT,
+        s"/api/vaults/$v/members",
+        ka,
+        Some(Json.obj("members" -> Json.arr(
+          Json.obj("userId" -> a.id.asJson, "role" -> "admin".asJson),
+          Json.obj("userId" -> b.id.asJson, "role" -> "write".asJson)
+        )))
+      )
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/K", ka, Some(Json.obj("value" -> "v1".asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/K", ka, Some(Json.obj("value" -> "v2".asJson)))
+      _ <- call(e, Method.DELETE, s"/api/vaults/$v/secrets/K", kb)
+      listByWriter <- call(e, Method.GET, s"/api/vaults/$v/deleted-secrets", kb)
+      listByScope <- call(e, Method.GET, s"/api/vaults/$v/deleted-secrets", kaWrite)
+      list <- call(e, Method.GET, s"/api/vaults/$v/deleted-secrets", ka)
+      sid = id(list._2)
+      byWriter <- call(e, Method.POST, s"/api/vaults/$v/deleted-secrets/$sid/restore", kb)
+      // 同じパスで作り直していれば戻せない
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/K", ka, Some(Json.obj("value" -> "other".asJson)))
+      taken <- call(e, Method.POST, s"/api/vaults/$v/deleted-secrets/$sid/restore", ka)
+      _ <- call(e, Method.DELETE, s"/api/vaults/$v/secrets/K", ka)
+      ok <- call(e, Method.POST, s"/api/vaults/$v/deleted-secrets/$sid/restore", ka)
+      again <- call(e, Method.POST, s"/api/vaults/$v/deleted-secrets/$sid/restore", ka)
+      value <- call(e, Method.GET, s"/api/vaults/$v/secrets/K", ka)
+      old <- call(e, Method.GET, s"/api/vaults/$v/secrets/K?version=1", ka)
+      after <- call(e, Method.GET, s"/api/vaults/$v/deleted-secrets", ka)
+      // 金庫
+      _ <- call(e, Method.DELETE, s"/api/vaults/$v?confirm=$v", ka)
+      vaultsA <- call(e, Method.GET, "/api/deleted-vaults", ka)
+      vaultsB <- call(e, Method.GET, "/api/deleted-vaults", kb)
+      vid = vaultsA._2.asArray.toList.flatten.find(j => str(j, "name") == v).map(str(_, "id")).getOrElse(fail("ない"))
+      vByWriter <- call(e, Method.POST, s"/api/deleted-vaults/$vid/restore", kb)
+      vByScope <- call(e, Method.POST, s"/api/deleted-vaults/$vid/restore", kaWrite)
+      _ <- call(e, Method.POST, "/api/vaults", kb, Some(Json.obj("name" -> v.asJson)))
+      vTaken <- call(e, Method.POST, s"/api/deleted-vaults/$vid/restore", ka)
+      _ <- call(e, Method.DELETE, s"/api/vaults/$v?confirm=$v", kb)
+      vOk <- call(e, Method.POST, s"/api/deleted-vaults/$vid/restore", ka)
+      vValue <- call(e, Method.GET, s"/api/vaults/$v/secrets/K", kb)
+      audit <- call(e, Method.GET, s"/api/vaults/$v/audit", ka)
+    } yield {
+      assertEquals((listByWriter._1, listByScope._1), (Status.Forbidden, Status.Forbidden))
+      assertEquals(list._2.asArray.map(_.map(str(_, "path")).toList), Some(List("K")))
+      assertEquals(list._2.asArray.flatMap(_.headOption).flatMap(_.hcursor.get[Int]("version").toOption), Some(2))
+      assertEquals(byWriter._1, Status.Forbidden)
+      assertEquals((taken._1, str(taken._2, "code")), (Status.Conflict, "STOUTOUWAI-3015"))
+      assertEquals((ok._1, str(ok._2, "path")), (Status.Ok, "K"))
+      assertEquals(again._1, Status.NotFound)
+      assertEquals((str(value._2, "value"), str(old._2, "value")), ("v2", "v1"))
+      // 戻したものは一覧から消え、後で消した同じパスのものは残る
+      assertEquals(after._2.asArray.map(_.size), Some(1))
+      assert(after._2.noSpaces.contains("\"K\"") && !after._2.noSpaces.contains(sid))
+      assert(names(vaultsA._2).contains(v))
+      assert(!names(vaultsB._2).contains(v))
+      assertEquals((vByWriter._1, vByScope._1), (Status.Forbidden, Status.Forbidden))
+      assertEquals((vTaken._1, str(vTaken._2, "code")), (Status.Conflict, "STOUTOUWAI-2012"))
+      assertEquals((vOk._1, str(vOk._2, "name")), (Status.Ok, v))
+      assertEquals(str(vValue._2, "value"), "v2")
+      val actions = audit._2.asArray.toList.flatten.map(str(_, "action"))
+      assert(actions.contains("secret.undelete") && actions.contains("vault.undelete"), actions)
+    }
+  }
+
   withDb("IdP で止める: セッションを消し、API キーを断る. 何度呼んでも同じで、戻すとキーはそのまま使える") { xa =>
     import doobie.implicits.*
     import doobie.postgres.implicits.*

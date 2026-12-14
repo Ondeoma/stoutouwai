@@ -2,6 +2,8 @@ package stoutouwai.db
 
 import cats.effect.*
 import cats.syntax.all.*
+import doobie.implicits.*
+import doobie.postgres.implicits.*
 import stoutouwai.core.*
 
 import java.util.UUID
@@ -194,6 +196,34 @@ class StoreSpec extends DbSuite {
         noKey.left.toOption.collect { case e: sbirds.shared.AppError => e.code },
         Some(ErrorCode.SecretDecryptFailed)
       )
+    }
+  }
+
+  withDb("消したものを戻す: 残す日数を過ぎたものは一覧に出ず、戻せない") { xa =>
+    val users = new UserStore(xa); val store = new VaultStore(xa)
+    def seal(k: VaultKey, id: UUID, n: Int): Option[Array[Byte]] = Some(s"$id:$n".getBytes("UTF-8"))
+    for {
+      u <- newUser(users, "作る人")
+      v <- vault(store, u)
+      _ <- store.writeVersion(v.id, "OLD", None, "t", seal)
+      _ <- store.writeVersion(v.id, "NEW", None, "t", seal)
+      old <- store.findSecret(v.id, "OLD").map(_.get._1)
+      nw <- store.findSecret(v.id, "NEW").map(_.get._1)
+      _ <- store.deleteSecret(old) *> store.deleteSecret(nw)
+      _ <- sql"update secret set deleted_at = now() - interval '8 days' where id = $old".update.run.transact(xa)
+      listed <- store.deletedSecrets(v.id, 7)
+      expired <- store.undeleteSecret(v.id, old, "t", 7)
+      fresh <- store.undeleteSecret(v.id, nw, "t", 7)
+      _ <- store.deleteVault(v.id)
+      _ <- sql"update vault set deleted_at = now() - interval '8 days' where id = ${v.id}".update.run.transact(xa)
+      vaults <- store.deletedVaults(u.id, isAdmin = false, 7)
+      vaultExpired <- store.undeleteVault(v.id, 7)
+    } yield {
+      assertEquals(listed.map(_.path), List("NEW"))
+      assertEquals(expired, Left(ErrorCode.SecretNotFound))
+      assertEquals(fresh, Right("NEW"))
+      assert(!vaults.exists(_._1.id == v.id))
+      assertEquals(vaultExpired, Left(ErrorCode.VaultNotFound))
     }
   }
 
