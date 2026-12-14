@@ -2,7 +2,6 @@ package stoutouwai.api
 
 import cats.effect.*
 import org.http4s.*
-import org.http4s.headers.`Content-Type`
 import stoutouwai.core.ErrorCode
 import stoutouwai.shared.*
 
@@ -63,10 +62,11 @@ final class SecretRoutes(svc: VaultService, val sessions: SessionAuth) extends R
         param(req, "format").getOrElse("dotenv")
       )) {
         (fmt, text) =>
-          val t = if fmt.json then `Content-Type`(MediaType.application.json)
-          else `Content-Type`(MediaType.text.plain, Charset.`UTF-8`)
           // 本文はそのままの文字列で返す（JSON の文字列として引用しない）
-          IO.pure(Response[IO](Status.Ok).withEntity(text)(using EntityEncoder.stringEncoder).withContentType(t))
+          IO.pure(
+            if fmt.json then sbirds.http.HttpParts.text(Status.Ok, text, MediaType.application.json, charset = None)
+            else sbirds.http.HttpParts.text(Status.Ok, text)
+          )
       })
     )
 }

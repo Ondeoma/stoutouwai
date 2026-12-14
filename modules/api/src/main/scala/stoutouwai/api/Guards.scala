@@ -4,7 +4,6 @@ import cats.data.Kleisli
 import cats.effect.*
 import org.http4s.*
 import sbirds.http.{BodyLimit, Csrf, Errors, SecurityHeaders, Spa}
-import sbirds.shared.AppError
 import stoutouwai.core.ErrorCode
 
 /**
@@ -50,15 +49,11 @@ object Guards {
    * MessageFailure は、パーサーの文言（本文＝シークレットの値の一部が入ることがある）をログにも出さないよう、cause を付けない
    * （どこで読めなかったかだけを RouteSupport.where で残す）。
    */
-  def recovered(app: HttpApp[IO]): HttpApp[IO] = Errors.handle(
-    Kleisli(req =>
-      app.run(req).handleErrorWith {
-        case e: MessageFailure =>
-          Errors.respond(AppError(ErrorCode.RequestBodyInvalid, Some(s"リクエストの内容が正しくありません${RouteSupport.where(e)}")))
-        case e => IO.raiseError(e)
-      }
-    ),
-    ErrorCode.Unexpected
+  def recovered(app: HttpApp[IO]): HttpApp[IO] = Errors.recovered(
+    app,
+    ErrorCode.RequestBodyInvalid,
+    ErrorCode.Unexpected,
+    Some(e => s"リクエストの内容が正しくありません${RouteSupport.where(e)}")
   )
 
   /**
@@ -68,20 +63,6 @@ object Guards {
    * スタイルは画面の部品の scoped な style のため 'unsafe-inline'。画像はアイコン（IdP の画像は外部の https）のため広めにする。
    * ヘッダーのロゴは IdP（sruru）の別のオリジンから来るので、http の開発環境でも出るよう IdP のオリジン（idp）も足す。
    */
-  def pageCsp(indexHtml: String, idp: Option[String] = None): String = {
-    val idpOrigin = idp.flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
-      .filter(u => u.getScheme != null && u.getAuthority != null).map(u => s"${u.getScheme}://${u.getAuthority}")
-    val inline = Spa.inlineScriptHashes(indexHtml)
-    List(
-      "default-src 'self'",
-      ("script-src 'self'" :: inline).mkString(" "),
-      "style-src 'self' 'unsafe-inline'",
-      ("img-src 'self' data: blob: https:" :: idpOrigin.toList).mkString(" "),
-      ("connect-src 'self'" :: sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
-      "object-src 'none'",
-      "base-uri 'self'",
-      "form-action 'self'",
-      "frame-ancestors 'none'"
-    ).mkString("; ")
-  }
+  def pageCsp(indexHtml: String, idp: Option[String] = None): String =
+    Spa.pageCsp(indexHtml, None, idp.flatMap(Spa.origin), formActionLast = false)
 }

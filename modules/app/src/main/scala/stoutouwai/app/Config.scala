@@ -54,7 +54,7 @@ object Config {
       // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは、同じ LAN からも入れないよう 127.0.0.1）.
       // 複数台の試験（docker-compose.ha.yml）では、ロードバランサーから届くよう 0.0.0.0 を明示する
       bind <- bindHost(devLogin)
-      tz <- opt("TIMEZONE").getOrElse("Asia/Tokyo") match {
+      tz <- opt("TIMEZONE").getOrElse(sbirds.http.TimeZones.Default) match {
         case z if scala.util.Try(java.time.ZoneId.of(z)).isSuccess => Right(z)
         case z => Left(s"TIMEZONE が正しくありません: $z（例: Asia/Tokyo）")
       }
