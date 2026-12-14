@@ -33,7 +33,9 @@ final class AuthRoutes(oidc: Option[OidcClient],
 
   /** OIDC のログインの流れ（sbirds.http.OidcLoginFlow）に差し込む、stoutouwai の部分。 */
   private val flow = new OidcLoginFlow.Host[LoginResult] {
-    val idp = oidc.map(AuthRoutes.reauthIdp)
+    val idp = oidc.map(OidcLoginFlow.Idp(_))
+    // 画面が再認証を求めるとき（`/auth/login?prompt=login`）は、IdP に max_age=0 も付ける
+    override def reauth = true
     // state をこのブラウザの Cookie にも入れ、戻ってきたときに照合する（他人のログインを踏ませる攻撃を防ぐ）
     val cookie = OidcLoginFlow.StateCookie(
       "stoutouwai_login_state",
@@ -145,31 +147,4 @@ final class AuthRoutes(oidc: Option[OidcClient],
         sbirds.observe.Metrics.count("stoutouwai.logins", "via" -> via)
     )
 
-}
-
-object AuthRoutes {
-
-  /**
-   * 画面が再認証を求めるとき（`/auth/login?prompt=login`）は、IdP に `max_age=0` も付ける
-   * （本人にもう一度認証させ、戻ってきた ID トークンの auth_time を新しくする）.
-   */
-  def reauthIdp(o: OidcClient): OidcLoginFlow.Idp[LoginResult] = {
-    val base = OidcLoginFlow.Idp(o)
-    new OidcLoginFlow.Idp[LoginResult] {
-      def authorizationUri(state: String, verifier: String, nonce: String): IO[Uri] =
-        base.authorizationUri(state, verifier, nonce)
-      override def authorizationUri(state: String,
-                                    verifier: String,
-                                    nonce: String,
-                                    extra: List[(String, String)]): IO[Uri] =
-        base.authorizationUri(state, verifier, nonce, withMaxAge(extra))
-      def authenticate(code: String, verifier: String, nonce: String, now: java.time.Instant): IO[LoginResult] =
-        base.authenticate(code, verifier, nonce, now)
-    }
-  }
-
-  /** prompt=login のときは max_age=0 を足す. */
-  def withMaxAge(extra: List[(String, String)]): List[(String, String)] =
-    if extra.contains("prompt" -> "login") && !extra.exists(_._1 == "max_age") then extra :+ ("max_age" -> "0")
-    else extra
 }

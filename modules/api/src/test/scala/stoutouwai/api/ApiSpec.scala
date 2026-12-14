@@ -660,8 +660,14 @@ class ApiSpec extends DbSuite {
   }
 
   test("再認証のログイン: prompt=login のときだけ IdP に max_age=0 も渡す") {
-    assertEquals(AuthRoutes.withMaxAge(List("prompt" -> "login")), List("prompt" -> "login", "max_age" -> "0"))
-    assertEquals(AuthRoutes.withMaxAge(List("prompt" -> "select_account")), List("prompt" -> "select_account"))
-    assertEquals(AuthRoutes.withMaxAge(Nil), Nil)
+    assertEquals(
+      sbirds.http.OidcLoginFlow.withMaxAge(List("prompt" -> "login")),
+      List("prompt" -> "login", "max_age" -> "0")
+    )
+    assertEquals(
+      sbirds.http.OidcLoginFlow.withMaxAge(List("prompt" -> "select_account")),
+      List("prompt" -> "select_account")
+    )
+    assertEquals(sbirds.http.OidcLoginFlow.withMaxAge(Nil), Nil)
   }
 }
