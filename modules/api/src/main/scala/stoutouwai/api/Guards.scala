@@ -1,6 +1,5 @@
 package stoutouwai.api
 
-import cats.data.Kleisli
 import cats.effect.*
 import org.http4s.*
 import sbirds.http.{BodyLimit, Csrf, Errors, SecurityHeaders, Spa}
@@ -31,16 +30,9 @@ object Guards {
       csp = Some(SecurityHeaders.FrameCsp)
     )
     val limited = BodyLimit(JsonLimit, ErrorCode.BodyTooLarge)(app)
-    noStore(SecurityHeaders.routesWith(_ => policy)(
+    SecurityHeaders.noStore(SecurityHeaders.routesWith(_ => policy)(
       Csrf.routes(csrf, Csrf.cookieAuth(cfg.cookieName), ErrorCode.CrossSiteRequest)(limited)
     ))
-  }
-
-  /** /api/… の応答に Cache-Control: no-store を付ける。 */
-  def noStore(app: HttpRoutes[IO]): HttpRoutes[IO] = Kleisli { req =>
-    val api = req.pathInfo.segments.headOption.exists(_.decoded() == "api")
-    if api then app(req).map(_.putHeaders(org.http4s.headers.`Cache-Control`(CacheDirective.`no-store`)))
-    else app(req)
   }
 
   /**
