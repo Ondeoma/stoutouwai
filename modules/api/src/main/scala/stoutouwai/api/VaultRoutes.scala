@@ -29,7 +29,23 @@ final class VaultRoutes(svc: VaultService, val sessions: SessionAuth) extends Ro
     case req @ POST -> Root / "api" / "admin" / "rotate-keys" => postRotateAllKeys(req)
     case req @ GET -> Root / "api" / "deleted-vaults" => getDeletedVaults(req)
     case req @ POST -> Root / "api" / "deleted-vaults" / UuidVar(id) / "restore" => postUndeleteVault(req, id)
+    case req @ GET -> Root / "api" / "admin" / "vaults" => getAdminVaults(req)
+    case req @ GET -> Root / "api" / "admin" / "vaults" / name / "members" => getAdminMembers(req, name)
+    case req @ PUT -> Root / "api" / "admin" / "vaults" / name / "members" => putAdminMembers(req, name)
+    case req @ POST -> Root / "api" / "admin" / "deleted-vaults" / UuidVar(id) / "restore" => postAdminUndelete(req, id)
   }
+
+  private def getAdminVaults(req: Request[IO]): IO[Response[IO]] = admin(req)(s => svc.adminList(s).flatMap(Ok(_)))
+
+  private def getAdminMembers(req: Request[IO], name: String): IO[Response[IO]] =
+    admin(req)(_ => okJson(svc.adminMembers(name)))
+
+  /** 自分を金庫に加えられる操作なので、画面のセッションからだけ（漏れた APIキーから、すべての金庫を読ませない）. */
+  private def putAdminMembers(req: Request[IO], name: String): IO[Response[IO]] =
+    sessionAdmin(req)(s => body[SetMembersReq](req)(r => okJson(svc.adminSetMembers(name, s, r))))
+
+  private def postAdminUndelete(req: Request[IO], id: java.util.UUID): IO[Response[IO]] =
+    sessionAdmin(req)(s => respond(svc.adminUndelete(id, s))(_ => NoContent()))
 
   private def getVaults(req: Request[IO]): IO[Response[IO]] = authed(req)(s => svc.list(s).flatMap(Ok(_)))
 

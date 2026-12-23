@@ -84,7 +84,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。`OIDC_GROUPS_CLAIM`（既定 `groups`） |
-| `ADMIN_GROUPS` | システム管理者にする IdP のグループ（カンマ区切り）。システム管理者は、どの金庫でも管理者として扱う |
+| `ADMIN_GROUPS` | システム管理者にする IdP のグループ（カンマ区切り）。システム管理者も、メンバーでない金庫は見えない（管理の画面で、すべての金庫のメンバーを変えられる） |
 | `TIMEZONE` | 新しいユーザーの既定のタイムゾーン（既定 `Asia/Tokyo`） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`・`OTEL_EXPORTER_OTLP_HEADERS` | skorimako へログ・トレース・メトリクスを送る |
 | `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限（0 なら制限しない。ノードごとに数える） |
@@ -129,7 +129,8 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' stoutouwai.app.Main
 | `GET`・`POST /api/vaults/{金庫}/tokens`・`DELETE …/tokens/{ID}` | アクセストークンの一覧・発行（画面のセッションからだけ）・失効 |
 | `GET /api/vaults/{金庫}/audit` | 金庫の監査ログ |
 | `GET /api/vaults/{金庫}/deleted-secrets`・`POST …/deleted-secrets/{ID}/restore` | 消したシークレットの一覧・戻す（金庫の管理の役割。消してから 7 日の間） |
-| `GET /api/deleted-vaults`・`POST /api/deleted-vaults/{ID}/restore` | 消した金庫の一覧・戻す（その金庫の管理の役割。システム管理者を含む。消してから 7 日の間） |
+| `GET /api/deleted-vaults`・`POST /api/deleted-vaults/{ID}/restore` | 消した金庫の一覧・戻す（その金庫の管理の役割。消してから 7 日の間） |
+| `GET /api/admin/vaults`・`GET`・`PUT /api/admin/vaults/{金庫}/members`・`POST /api/admin/deleted-vaults/{ID}/restore` | すべての金庫の名前と人数・メンバーを見る・変える・消した金庫を戻す（システム管理者。変えるのと戻すのは画面のセッションからだけ。値は返さない） |
 | `POST /api/vaults/{金庫}/rotate-key`・`POST /api/admin/rotate-keys` | 金庫の鍵（DEK）を作り直す（画面のセッションからだけ。後者はシステム管理者で、すべての金庫） |
 | `GET /api/vaults/{金庫}/secrets` | シークレットの一覧（値は含まない） |
 | `GET`・`PUT`・`DELETE /api/vaults/{金庫}/secrets/{パス}` | 値の取り出し（`?version=` で前の版）・作成と変更（`value` か `generate`）・削除 |
@@ -170,7 +171,7 @@ FORMAT=systemd STOUTOUWAI_URL=... STOUTOUWAI_TOKEN=... scripts/fetch-env.sh skea
 - sruru で無効にした・アクセスを許すグループから外した・同意を取り消した・削除した人は、stoutouwai でも自動で止まります（セッションを消し、個人の API キーを断る）。sruru で戻すと自動で戻ります（キーはそのまま使える）。sruru のアプリの設定で `user_update_uri` に `https://<stoutouwai>/auth/user-events` を登録してください。取りこぼしに備え、1 日 1 回 sruru と照らし合わせます。金庫のアクセストークンは人に結び付かないので止まりません（必要なら失効させてください）。
 - サービスアカウントは IdP からログインできません（IdP の利用者と sub が重なっても、ログインを断ります）。外すときは、管理の画面で「無効」にします。
 - アクセストークンでは、メンバー・トークン・金庫の設定を変えられません。人の API キーで管理の操作をするには admin スコープが要ります。
-- 消した金庫・シークレットは、7 日たつと版の履歴ごと消えます。それまでは、その金庫の管理の役割の人（システム管理者を含む）が画面から戻せます
+- 消した金庫・シークレットは、7 日たつと版の履歴ごと消えます。それまでは、その金庫の管理の役割の人（と、管理の画面のシステム管理者）が画面から戻せます
   （シークレットは金庫の設定の「消したシークレット」、金庫は金庫の一覧の「消した金庫」）。同じ名前・パスのものが今あれば断ります（`STOUTOUWAI-2012`・`3015`）。
   戻すときは値を返さないので、再認証（`REAUTH_MINUTES`）は求めません。金庫を消したときに失効したアクセストークンは戻りません。監査ログは 2 年残します。
 - 断った操作（権限のない金庫・接頭辞の外のパス・アクセストークンでの管理の操作）も、監査ログに `access.denied` で残します。

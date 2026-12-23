@@ -6,7 +6,7 @@ import stoutouwai.web.parts.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// 管理（システム管理者）: ユーザー・サービスアカウント・監査ログ（システム管理者は、どの金庫でも管理者として扱う）
+// 管理（システム管理者）: ユーザー・サービスアカウント・監査ログ・金庫のメンバー
 case class State(tab: RV[String] = RV("users"), users: RV[List[UserDto]] = RV(Nil), q: RV[String] = RV(""), audit: RV[List[AuditDto]] = RV(Nil), auditLoaded: RV[Boolean] = RV(false), saName: RV[String] = RV(""), saCreate: ActionState = useAction())
 
 def initState() = State()
@@ -54,13 +54,14 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
     <nav class="tabs">
       <button :class='tab(s, "users")' @click='openTab(s, "users")'>ユーザー</button>
       <button :class='tab(s, "services")' @click='openTab(s, "services")'>サービスアカウント</button>
+      <button :class='tab(s, "vaults")' @click='openTab(s, "vaults")'>金庫</button>
       <button :class='tab(s, "audit")' @click='openTab(s, "audit")'>監査ログ</button>
     </nav>
     <div v-if='isTab(s, "users")'>
       <form class="row" @submit.prevent="loadUsers(s)"><input type="search" v-model="s.q" placeholder="名前・メールで絞り込み" aria-label="名前・メールで絞り込み"><button type="submit">検索</button><span class="muted small">{{ people(s).v.size }} 人</span></form>
       <p class="muted small">ユーザーは初めてログインしたときに作られます。名前とアイコンは、ログインのたびに IdP（{{ AppNames.of("sruru") }}）のものを写します。
         IdP のグループ（ADMIN_GROUPS）に入っている人は、ここでの設定によらず管理者です。
-        システム管理者は、すべての金庫で「管理」として扱います。退職などで外す人は「無効」にしてください（セッションと APIキーがすぐに使えなくなります）。
+        システム管理者も、メンバーでない金庫は見えません（「金庫」のタブでメンバーを変えられます）。退職などで外す人は「無効」にしてください（セッションと APIキーがすぐに使えなくなります）。
         IdP で外した人は自動で止まり（「IdP で停止中」）、IdP で戻すと自動で戻ります。</p>
       <div class="table-wrap">
         <table class="list">
@@ -80,7 +81,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
     </div>
     <div v-if='isTab(s, "services")'>
       <p class="muted small">サービスアカウントは、配置の作業やスクリプトなど、人ではないものが使う利用者です。ログインはできず、ここで発行した APIキーだけで使います。
-        使う金庫のメンバーに加えると、その役割の範囲で操作できます（「管理者」にすると、すべての金庫で「管理」として扱います。必要なときだけにしてください）。
+        使う金庫のメンバーに加えると、その役割の範囲で操作できます（「管理者」にすると、この管理の画面の API を使えます。必要なときだけにしてください）。
         1つの金庫を読むだけなら、金庫の設定で発行する「アクセストークン」のほうが範囲を絞れます。</p>
       <form class="row" @submit.prevent="createService(s)">
         <input type="text" v-model="s.saName" placeholder="名前（例: 配置の作業）" maxlength="100" class="grow" aria-label="サービスアカウントの名前">
@@ -97,6 +98,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
         <ApiKeys :base='s"/api/admin/users/${u.id}/api-keys"' :owner="u.name" placeholder="用途（例: 本番サーバーの配置）" />
       </section>
     </div>
+    <AdminVaults v-if='isTab(s, "vaults")' />
     <div v-if='isTab(s, "audit")'>
       <div class="row"><p class="muted small grow">すべての金庫とログイン・ユーザーの変更の記録です（新しい順に 200 件まで）。値そのものは残しません。</p><button class="small" @click="loadAudit(s)">読み直す</button></div>
       <AuditTable :rows="s.audit.v" :loaded="s.auditLoaded.v" />

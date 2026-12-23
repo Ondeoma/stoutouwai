@@ -102,10 +102,10 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
 
   // ---------------------------------------------------------------- 金庫
 
-  /** 自分が使える金庫の一覧（システム管理者はすべて）. */
+  /** 自分が使える金庫の一覧. */
   def list(s: AuthSession): IO[List[VaultDto]] =
-    store.listWithRoles(s.user.id, s.isAdmin).map(_.flatMap((d, rs) =>
-      VaultRole.effective(rs, s.isAdmin).map(r => d.copy(role = r))
+    store.listWithRoles(s.user.id).map(_.flatMap((d, rs) =>
+      VaultRole.effective(rs).map(r => d.copy(role = r))
     ))
 
   def create(s: AuthSession, r: CreateVaultReq): Res[VaultDto] = (for {
@@ -143,14 +143,14 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
     _ <- audit(Caller.Person(s), v, "vault.delete", Some(name))
   } yield ()).value
 
-  /** 戻せる（消してから Rules.DeletedKeepDays 日以内の）金庫のうち、自分が管理の役割を持つもの（システム管理者はすべて）. */
+  /** 戻せる（消してから Rules.DeletedKeepDays 日以内の）金庫のうち、自分が管理の役割を持つもの. */
   def deletedVaults(s: AuthSession): IO[List[DeletedVaultDto]] =
-    store.deletedVaults(s.user.id, s.isAdmin).map(_.collect {
+    store.deletedVaults(s.user.id).map(_.collect {
       case (d, rs) if VaultService.decide(Caller.Person(s), d.id, rs, VaultRole.Admin, None).isRight => d
     })
 
   /**
-   * 消した金庫を戻す（消すときと同じく、その金庫の管理の役割の人. システム管理者を含む）. 値は返さないので再認証は求めない.
+   * 消した金庫を戻す（消すときと同じく、その金庫の管理の役割の人. システム管理者は管理画面から: adminUndelete）. 値は返さないので再認証は求めない.
    * 失効させたアクセストークンは戻さない.
    */
   def undelete(id: UUID, s: AuthSession): Res[VaultDto] = {
@@ -162,8 +162,7 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
         case Right(r) => EitherT.rightT[IO, AppError](r)
         case Left(code) => denied[String](c, Some(v), v.name, VaultRole.Admin, code)
       }
-      _ <- EitherT(store.undeleteVault(v.id)).leftMap(AppError(_, None))
-      _ <- audit(c, v, "vault.undelete", Some(v.name))
+      _ <- undeleted(c, v)
       d <- dto(v, role)
     } yield d).value
   }
@@ -177,24 +176,44 @@ final class VaultService(store: VaultStore, activity: ActivityStore, keys: Keyri
 
   def setMembers(name: String, s: AuthSession, r: SetMembersReq): Res[List[MemberDto]] = (for {
     (v, _) <- open(name, Caller.Person(s), VaultRole.Admin)
-    ms = r.members.map(m => (m.userId, m.group.map(_.trim).filter(_.nonEmpty), m.role))
-    _ <- check(ms.size <= 200, ErrorCode.MemberTooMany)
-    _ <- check(
-      ms.forall((u, g, role) => u.isDefined != g.isDefined && VaultRole.all.contains(role)),
-      ErrorCode.MemberInvalid
-    )
-    _ <- check(ms.exists((u, _, role) => u.isDefined && role == VaultRole.Admin), ErrorCode.MemberNeedsAdmin)
-    ok <- lift(store.setMembers(v.id, ms))
-    _ <- check(ok, ErrorCode.MemberUserNotFound)
-    _ <- audit(
-      Caller.Person(s),
-      v,
-      "vault.members",
-      Some(name),
-      Json.obj("members" -> r.members.asJson)
-    )
-    after <- lift(store.members(v.id))
+    after <- replaceMembers(s, v, r, "vault.members")
   } yield after).value
+
+  private def replaceMembers(s: AuthSession, v: Vault, r: SetMembersReq, action: String): R[List[MemberDto]] = {
+    val ms = r.members.map(m => (m.userId, m.group.map(_.trim).filter(_.nonEmpty), m.role))
+    for {
+      _ <- check(ms.size <= 200, ErrorCode.MemberTooMany)
+      _ <- check(
+        ms.forall((u, g, role) => u.isDefined != g.isDefined && VaultRole.all.contains(role)),
+        ErrorCode.MemberInvalid
+      )
+      _ <- check(ms.exists((u, _, role) => u.isDefined && role == VaultRole.Admin), ErrorCode.MemberNeedsAdmin)
+      ok <- lift(store.setMembers(v.id, ms))
+      _ <- check(ok, ErrorCode.MemberUserNotFound)
+      _ <- audit(Caller.Person(s), v, action, Some(v.name), Json.obj("members" -> r.members.asJson))
+      after <- lift(store.members(v.id))
+    } yield after
+  }
+
+  // ---------------------------------------------------------------- 管理画面（システム管理者. メンバーでない金庫も. 値は扱わない）
+
+  def adminList(s: AuthSession): IO[List[AdminVaultDto]] = store.adminList(s.user.id)
+
+  def adminMembers(name: String): Res[List[MemberDto]] = adminFind(name).semiflatMap(v => store.members(v.id)).value
+
+  /** メンバーを変える. 金庫の監査ログに admin.vault.members で残る（金庫の管理の人が気づけるように）. */
+  def adminSetMembers(name: String, s: AuthSession, r: SetMembersReq): Res[List[MemberDto]] =
+    adminFind(name).flatMap(replaceMembers(s, _, r, "admin.vault.members")).value
+
+  def adminUndelete(id: UUID, s: AuthSession): Res[Unit] =
+    EitherT.fromOptionF(store.findDeletedVault(id), AppError(ErrorCode.VaultNotFound, None))
+      .flatMap(undeleted(Caller.Person(s), _)).value
+
+  private def adminFind(name: String): R[Vault] =
+    EitherT.fromOptionF(store.findVault(name), AppError(ErrorCode.VaultNotFound, None))
+
+  private def undeleted(c: Caller, v: Vault): R[Unit] =
+    EitherT(store.undeleteVault(v.id)).leftMap(AppError(_, None)) *> audit(c, v, "vault.undelete", Some(v.name))
 
   // ---------------------------------------------------------------- シークレット
 
@@ -433,7 +452,7 @@ object VaultService {
              within: Option[String]): Either[ErrorCode, String] = c match {
     case Caller.Person(s) =>
       for {
-        role <- VaultRole.effective(rs, s.isAdmin).toRight(ErrorCode.VaultNotFound)
+        role <- VaultRole.effective(rs).toRight(ErrorCode.VaultNotFound)
         _ <- Either.cond(VaultRole.atLeast(role, need), (), ErrorCode.VaultForbidden)
         _ <- Either.cond(need != VaultRole.Admin || s.hasAdminScope, (), ErrorCode.VaultForbidden)
       } yield role

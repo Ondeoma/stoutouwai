@@ -9,21 +9,12 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 // 金庫の設定: 説明・メンバー（人・グループと役割）・アクセストークン・消したシークレット・監査ログ・削除. メンバーの一覧のほかは管理者だけ
 case class Props(name: String)
 
-/** 編集中のメンバー（人かグループのどちらか）. */
-case class Row(user: Option[UserBrief], group: Option[String], role: String) {
-  def key: String = user.map(_.id.toString).orElse(group.map("g:" + _)).getOrElse("")
-  def label: String = user.map(_.name).orElse(group.map(g => s"グループ: $g")).getOrElse("")
-  def isPersonAdmin: Boolean = user.isDefined && role == VaultRole.Admin
-}
-
 case class State(vault: RV[Option[VaultDto]] = RV(None),
                  description: RV[String] = RV(""),
                  saveInfo: ActionState = useAction(),
-                 members: RV[List[Row]] = RV(Nil),
+                 members: RV[List[MemberDto]] = RV(Nil),
                  // 読み込んだときのメンバー（変更があるかを比べる）
-                 original: RV[List[Row]] = RV(Nil),
-                 group: RV[String] = RV(""),
-                 saveMembers: ActionState = useAction(),
+                 original: RV[List[MemberDto]] = RV(Nil),
                  folders: RV[List[String]] = RV(Nil),
                  tokens: RV[List[VaultTokenDto]] = RV(Nil),
                  tokenName: RV[String] = RV(""),
@@ -62,11 +53,7 @@ def folders(path: String): List[String] = {
 }
 
 def loadMembers(s: State, props: Props): Unit =
-  Toasts.report(Api.members(props.name)) { ms => setRows(s, ms) }
-def setRows(s: State, ms: List[MemberDto]): Unit = {
-  val rows = ms.map(m => Row(m.user, m.group, m.role))
-  s.members := rows; s.original := rows
-}
+  Toasts.report(Api.members(props.name)) { ms => s.members := ms; s.original := ms }
 def loadTokens(s: State, props: Props): Unit = Toasts.report(Api.tokens(props.name))(s.tokens := _)
 def loadDeleted(s: State, props: Props): Unit = Toasts.report(Api.deletedSecrets(props.name))(s.deleted := _)
 def loadAudit(s: State, props: Props): Unit = Toasts.report(Api.vaultAudit(props.name)) { a => s.audit := a; s.auditLoaded := true }
@@ -84,57 +71,11 @@ def saveInfo(s: State, props: Props): Unit =
 
 // ---------------------------------------------------------------- メンバー
 
-def roles: List[(String, String)] = VaultRole.all.map(r => r -> VaultRole.label(r))
-def roleHelp(r: String): String = r match {
-  case VaultRole.Admin => "管理: メンバー・アクセストークン・金庫の設定を変える（書き込みもできる）"
-  case VaultRole.Write => "書き込み: シークレットを追加・変更・削除する（読み取りもできる）"
-  case _ => "読み取り: 値を見る・コピーする・取り出す"
-}
-
 def dirty(s: State) = computed(s.members.v != s.original.v)
-/** 管理者の人がいない（グループだけでは、だれも設定を変えられなくなるおそれがある）. */
-def noAdmin(s: State) = s.members.mapC(!_.exists(_.isPersonAdmin))
-def myId: String = Store.myId.map(_.toString).getOrElse("")
-def isMe(r: Row): Boolean = r.user.exists(_.id.toString == myId)
-/** 自分の管理の役割を外そうとしている（システム管理者でなければ、設定を変えられなくなる）. */
-def droppingSelf(s: State) = computed(
-  s.original.v.exists(r => isMe(r) && r.role == VaultRole.Admin) && !s.members.v.exists(r => isMe(r) && r.role == VaultRole.Admin)
-)
 
-/** 並べ方: 管理 → 書き込み → 読み取り、同じ役割の中は人 → グループ、名前の順. */
-def sorted(s: State) = s.members.mapC(_.sortBy(r => (-VaultRole.rank(r.role), r.user.isEmpty, r.label)))
-def countOf(s: State, role: String) = s.members.mapC(_.count(_.role == role))
-
-def change(s: State)(f: List[Row] => List[Row]): Unit = s.members := f(s.members.v)
-
-def addUser(s: State, u: UserBrief): Unit =
-  if (s.members.v.exists(_.user.exists(_.id == u.id))) Toasts.show(s"${u.name} はもうメンバーです")
-  else change(s)(_ :+ Row(Some(u), None, VaultRole.Read))
-
-def addGroup(s: State): Unit = {
-  val g = s.group.v.trim
-  if (g.nonEmpty && s.members.v.exists(_.group.contains(g))) Toasts.show(s"グループ $g はもうメンバーです")
-  else if (g.nonEmpty) change(s)(_ :+ Row(None, Some(g), VaultRole.Read))
-  s.group := ""
-}
-
-def setRole(s: State, r: Row, role: String): Unit = change(s)(_.map(x => if (x.key == r.key) x.copy(role = role) else x))
-def removeRow(s: State, r: Row): Unit = change(s)(_.filterNot(_.key == r.key))
-def exclude(s: State) = s.members.mapC(_.flatMap(_.user.map(_.id.toString)))
-
-def saveMembers(s: State, props: Props): Unit = {
-  def go(): Unit = {
-    val req = s.members.v.map(r => MemberReq(r.user.map(_.id), r.group, r.role))
-    s.saveMembers.run(Api.setMembers(props.name, req)).foreach { ms =>
-      setRows(s, ms); Toasts.show("メンバーを保存しました")
-      // 自分の役割を下げたときは、見られる範囲が変わる
-      Api.vault(props.name).onComplete(r => if (r.isFailure) Router.go("/") else r.foreach(v => s.vault := Some(v)))
-    }
-  }
-  if (droppingSelf(s).v && !Store.isAdmin.v)
-    Dialog.confirm("あなたの「管理」の役割を外します。保存すると、この金庫の設定・メンバー・トークンを変えられなくなります。よろしいですか？", "外して保存")(go())
-  else go()
-}
+/** メンバーを保存した後. 自分の役割を下げたときは、見られる範囲が変わる. */
+def membersSaved(s: State, props: Props): Unit =
+  Api.vault(props.name).onComplete(r => if (r.isFailure) Router.go("/") else r.foreach(v => s.vault := Some(v)))
 
 // ---------------------------------------------------------------- アクセストークン
 
@@ -224,41 +165,7 @@ def deleteVault(s: State, props: Props): Unit =
     </section>
 
     <section id="members" class="panel">
-      <h2>メンバー <span class="muted small">管理 {{ countOf(s, VaultRole.Admin) }}・書き込み {{ countOf(s, VaultRole.Write) }}・読み取り {{ countOf(s, VaultRole.Read) }}</span></h2>
-      <ul class="small muted roles">
-        <li v-for="r in roles">{{ roleHelp(r._1) }}</li>
-      </ul>
-      <p class="muted small">グループは、ログインに使うサービス（{{ AppNames.of("sruru") }}）のグループ名です。システム管理者は、どの金庫でも管理者として扱います。</p>
-      <div class="table-wrap">
-        <table class="list">
-          <tbody>
-            <tr v-for="r in sorted(s)" :key="r.key">
-              <td><Avatar v-if="r.user.isDefined" :user="r.user.map(Fmt.person)" :size="22" /> {{ r.label }} <span v-if="isMe(r)" class="badge">あなた</span><span v-if="r.user.exists(_.bot)" class="badge" title="サーバー・スクリプト用の利用者">サービス</span></td>
-              <td class="nowrap">
-                <select v-if="isAdmin(s)" @change="setRole(s, r, Dom.value(event))" :title="roleHelp(r.role)" :aria-label='s"${r.label} の役割"'><option v-for="o in roles" :value="o._1" :selected="o._1 == r.role">{{ o._2 }}</option></select>
-                <span v-else class="badge" :title="roleHelp(r.role)">{{ VaultRole.label(r.role) }}</span>
-              </td>
-              <td v-if="isAdmin(s)" class="actions"><button class="small" @click="removeRow(s, r)" :aria-label='s"${r.label} を外す"'>外す</button></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div v-if="isAdmin(s)" class="add">
-        <UserPicker :search="UserSearch.search" :hint="UserSearch.hint" :onPick="p => UserSearch(p).foreach(addUser(s, _))" :exclude="exclude(s).v" placeholder="人を名前で探して加える" />
-        <form class="row" @submit.prevent="addGroup(s)">
-          <input type="text" v-model="s.group" placeholder="グループ名（例: developers）" class="grow" maxlength="200" aria-label="加えるグループ名">
-          <button type="submit" :disabled="s.group.v.trim.isEmpty">グループを加える</button>
-        </form>
-        <p class="muted small">加えた人・グループは「読み取り」から始まります。保存するまで反映されません。</p>
-        <p v-if="noAdmin(s)" class="error small">「管理」の人が1人は必要です（グループだけでは保存できません）。</p>
-        <p v-if="droppingSelf(s).v && !Store.isAdmin.v" class="warn small">あなたの「管理」の役割を外そうとしています。保存すると、この画面の設定を変えられなくなります。</p>
-        <p v-if="s.saveMembers.failed" class="error">{{ s.saveMembers.errorMessage }}</p>
-        <div class="row right">
-          <span v-if="dirty(s)" class="warn small grow">保存していない変更があります</span>
-          <button :disabled="!dirty(s).v" @click="s.members := s.original.v">元に戻す</button>
-          <button class="primary" :disabled="!dirty(s).v || noAdmin(s).v" @click="saveMembers(s, props)">メンバーを保存</button>
-        </div>
-      </div>
+      <VaultMembers :name="props.name" :members="s.members" :original="s.original" :canEdit="isAdmin(s).v" :onSaved="() => membersSaved(s, props)" />
     </section>
 
     <section v-if="isAdmin(s)" id="tokens" class="panel">
@@ -343,10 +250,7 @@ def deleteVault(s: State, props: Props): Unit =
 <style scoped>
 .head { gap: .5rem; flex-wrap: wrap; }
 .jump { display: flex; gap: .3rem; flex-wrap: wrap; margin: -.3rem 0 .8rem; }
-.roles { margin: .2rem 0 .5rem; padding-left: 1.2rem; }
 .actions { text-align: right; }
-.add { margin-top: .8rem; display: flex; flex-direction: column; gap: .6rem; }
-.add p { margin: 0; }
 .opts { margin: .5rem 0; gap: .8rem; }
 .tokens { margin-top: 1rem; }
 .tokens td:first-child { min-width: 8rem; }

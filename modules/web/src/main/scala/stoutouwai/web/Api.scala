@@ -59,6 +59,14 @@ object Api extends sbirds.web.ApiBase {
   def deletedVaults(): Future[List[DeletedVaultDto]] = get[List[DeletedVaultDto]]("/api/deleted-vaults")
   def undeleteVault(id: UUID): Future[VaultDto] = post[VaultDto](s"/api/deleted-vaults/$id/restore")
 
+  // 管理画面（システム管理者）
+  def adminVaults(): Future[List[AdminVaultDto]] = get[List[AdminVaultDto]]("/api/admin/vaults")
+  def adminMembers(name: String): Future[List[MemberDto]] =
+    get[List[MemberDto]](s"/api/admin/vaults/${enc(name)}/members")
+  def adminSetMembers(name: String, ms: List[MemberReq]): Future[List[MemberDto]] =
+    put[List[MemberDto]](s"/api/admin/vaults/${enc(name)}/members", SetMembersReq(ms).asJson)
+  def adminUndelete(id: UUID): Future[Unit] = postUnit(s"/api/admin/deleted-vaults/$id/restore")
+
   def members(name: String): Future[List[MemberDto]] = get[List[MemberDto]](v(name) + "/members")
   def setMembers(name: String, ms: List[MemberReq]): Future[List[MemberDto]] =
     put[List[MemberDto]](v(name) + "/members", SetMembersReq(ms).asJson)

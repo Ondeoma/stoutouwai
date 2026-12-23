@@ -79,9 +79,9 @@ object VaultRole {
 
   def rank(r: String): Int = all.indexOf(r)
 
-  /** 本人の役割とグループの役割のうち、いちばん強いもの. システム管理者は admin. 役割が無ければ None. */
-  def effective(roles: List[String], isAdmin: Boolean): Option[String] =
-    if isAdmin then Some(Admin) else roles.filter(all.contains).maxByOption(rank)
+  /** 本人の役割とグループの役割のうち、いちばん強いもの. 役割が無ければ None（システム管理者も同じ）. */
+  def effective(roles: List[String]): Option[String] =
+    roles.filter(all.contains).maxByOption(rank)
 
   /** r が need 以上の強さか. */
   def atLeast(r: String, need: String): Boolean = rank(r) >= rank(need) && rank(need) >= 0
@@ -101,6 +101,15 @@ final case class VaultDto(id: UUID,
                           secrets: Int,
                           createdAt: Timestamp,
                           updatedAt: Timestamp) derives Encoder.AsObject, Decoder
+
+/** 管理画面の金庫（メンバーでないものも. 中身は返さない. admins: 使える「管理」の人の数. visible: 自分もメンバーか）. */
+final case class AdminVaultDto(id: UUID,
+                               name: String,
+                               secrets: Int,
+                               members: Int,
+                               admins: Int,
+                               visible: Boolean,
+                               deletedAt: Option[Timestamp]) derives Encoder.AsObject, Decoder
 
 final case class CreateVaultReq(name: String, description: Option[String]) derives Encoder.AsObject, Decoder
 

@@ -58,10 +58,9 @@ class CoreSpec extends FunSuite {
     assertEquals(Secrets.generate(GenerateReq(32, "emoji")), None)
   }
 
-  test("役割: いちばん強いもの. システム管理者は管理") {
-    assertEquals(VaultRole.effective(List("read", "write"), isAdmin = false), Some("write"))
-    assertEquals(VaultRole.effective(Nil, isAdmin = false), None)
-    assertEquals(VaultRole.effective(Nil, isAdmin = true), Some("admin"))
+  test("役割: いちばん強いもの") {
+    assertEquals(VaultRole.effective(List("read", "write")), Some("write"))
+    assertEquals(VaultRole.effective(Nil), None)
   }
 
   test("まとめて書き出す: 接頭辞を除いて / を _ に. 名前にできないもの・重なるものはエラー") {

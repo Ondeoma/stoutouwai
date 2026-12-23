@@ -488,6 +488,49 @@ class ApiSpec extends DbSuite {
     }
   }
 
+  withDb("システム管理者にも、メンバーでない金庫は見えない. 管理画面の API（画面のセッション）でメンバーを変えられる") { xa =>
+    val e = env(xa)
+    val v = vaultName
+    def names(j: Json): List[String] = j.asArray.toList.flatten.map(str(_, "name"))
+    for {
+      o <- newUser(e.users, "持ち主"); ko <- key(e, o)
+      a <- newUser(e.users, "管理者"); _ <- e.users.update(a.id, Some(true), None)
+      ka <- key(e, a); ck <- e.sess.issue(a, None, java.time.Instant.now())
+      _ <- call(e, Method.POST, "/api/vaults", ko, Some(Json.obj("name" -> v.asJson)))
+      _ <- call(e, Method.PUT, s"/api/vaults/$v/secrets/K", ko, Some(Json.obj("value" -> "himitsu".asJson)))
+      list <- call(e, Method.GET, "/api/vaults", ka)
+      hidden <- List("", "/members", "/secrets", "/secrets/K", "/env", "/audit")
+        .traverse(p => call(e, Method.GET, s"/api/vaults/$v$p", ka).map(_._1))
+      denied <- List("/api/admin/vaults", s"/api/admin/vaults/$v/members")
+        .traverse(call(e, Method.GET, _, ko).map(_._1))
+      all <- call(e, Method.GET, "/api/admin/vaults", ka)
+      path = s"/api/admin/vaults/$v/members"
+      ms = Some(Json.obj("members" -> Json.arr(
+        Json.obj("userId" -> o.id.asJson, "role" -> "admin".asJson),
+        Json.obj("userId" -> a.id.asJson, "role" -> "read".asJson)
+      )))
+      byKey <- call(e, Method.PUT, path, ka, ms)
+      noAdmin <- web(e, Method.PUT, path, ck, Some(Json.obj("members" -> Json.arr())))
+      ok <- web(e, Method.PUT, path, ck, ms)
+      seen <- call(e, Method.GET, s"/api/vaults/$v/secrets/K", ka)
+      audit <- call(e, Method.GET, s"/api/vaults/$v/audit", ko)
+      _ <- call(e, Method.DELETE, s"/api/vaults/$v?confirm=$v", ko)
+      gone <- call(e, Method.GET, "/api/admin/vaults", ka)
+      vid = gone._2.asArray.toList.flatten.find(j => str(j, "name") == v).map(str(_, "id")).getOrElse(fail("ない"))
+      back <- web(e, Method.POST, s"/api/admin/deleted-vaults/$vid/restore", ck)
+      again <- call(e, Method.GET, s"/api/vaults/$v", ko)
+    } yield {
+      assert(!names(list._2).contains(v))
+      assertEquals(hidden.distinct, List(Status.NotFound))
+      assertEquals(denied.distinct, List(Status.Forbidden))
+      assert(names(all._2).contains(v) && !all._2.noSpaces.contains("himitsu"))
+      assertEquals((byKey._1, noAdmin._1, ok._1), (Status.Forbidden, Status.BadRequest, Status.Ok))
+      assertEquals(str(seen._2, "value"), "himitsu")
+      assert(audit._2.asArray.toList.flatten.exists(str(_, "action") == "admin.vault.members"))
+      assertEquals((back._1, again._1), (Status.NoContent, Status.Ok))
+    }
+  }
+
   withDb("消したものを戻す: シークレットも金庫も管理の役割の人だけ. 同じ名前があれば断り、監査ログに残す") { xa =>
     val e = env(xa)
     val v = vaultName

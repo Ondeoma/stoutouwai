@@ -64,10 +64,10 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
   )
 
   /**
-   * 金庫の一覧と、その人の役割（人とグループの両方から）. システム管理者でなければ、役割のある金庫だけ.
+   * 金庫の一覧と、その人の役割（人とグループの両方から）. 役割のある金庫だけ.
    * 更新日時は、金庫の変更とシークレットの変更の新しい方.
    */
-  def listWithRoles(userId: UUID, isAdmin: Boolean): IO[List[(VaultDto, List[String])]] = tx(
+  def listWithRoles(userId: UUID): IO[List[(VaultDto, List[String])]] = tx(
     sql"""select v.id, v.name, v.description,
                  coalesce(array_agg(m.role) filter (where m.role is not null), '{}'),
                  st.n, v.created_at, greatest(v.updated_at, st.last)
@@ -79,11 +79,24 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
             (m.user_id = $userId or m.group_id in (select group_id from group_member where user_id = $userId))
           where v.deleted_at is null
           group by v.id, st.n, st.last
-          having $isAdmin or count(m.role) > 0
+          having count(m.role) > 0
           order by v.name"""
       .query[(UUID, String, String, List[String], Int, Instant, Instant)].map((id, n, d, rs, c, ca, ua) =>
         VaultDto(id, n, d, "", c, ca, ua) -> rs
       ).to[List]
+  )
+
+  /** 管理画面: すべての金庫（戻せる期間の、消したものも）. visible は userId がメンバーか. */
+  def adminList(userId: UUID, days: Int = Rules.DeletedKeepDays): IO[List[AdminVaultDto]] = tx(
+    sql"""select v.id, v.name, (select count(*)::int from secret s where s.vault_id = v.id and s.deleted_at is null),
+                 (select count(*)::int from vault_member m where m.vault_id = v.id),
+                 (select count(*)::int from vault_member m join app_user u on u.id = m.user_id
+                    where m.vault_id = v.id and m.role = 'admin' and not u.disabled and u.idp_revoked_at is null),
+                 exists(select 1 from vault_member m where m.vault_id = v.id and
+                   (m.user_id = $userId or m.group_id in (select group_id from group_member where user_id = $userId))),
+                 v.deleted_at
+          from vault v where v.deleted_at is null or v.deleted_at >= now() - make_interval(days => $days)
+          order by v.deleted_at is not null, v.name""".query[AdminVaultDto].to[List]
   )
 
   /** シークレットの数・作った日時・最後に変わった日時（金庫かシークレットの新しい方）を 1 回で読む. */
@@ -106,10 +119,10 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
   )
 
   /**
-   * 消してから days 日以内の金庫（戻せるもの）と、その人の役割（人とグループの両方から）. システム管理者でなければ、役割のある金庫だけ.
+   * 消してから days 日以内の金庫（戻せるもの）と、その人の役割（人とグループの両方から）. 役割のある金庫だけ.
    * 新しく消した順.
    */
-  def deletedVaults(userId: UUID, isAdmin: Boolean, days: Int = Rules.DeletedKeepDays)
+  def deletedVaults(userId: UUID, days: Int = Rules.DeletedKeepDays)
     : IO[List[(DeletedVaultDto, List[String])]] = tx(
     sql"""select v.id, v.name, v.description,
                  coalesce(array_agg(m.role) filter (where m.role is not null), '{}'),
@@ -120,7 +133,7 @@ final class VaultStore(xa: Transactor[IO]) extends TxStore(xa) {
             (m.user_id = $userId or m.group_id in (select group_id from group_member where user_id = $userId))
           where v.deleted_at >= now() - make_interval(days => $days)
           group by v.id
-          having $isAdmin or count(m.role) > 0
+          having count(m.role) > 0
           order by v.deleted_at desc"""
       .query[(UUID, String, String, List[String], Int, Instant, Instant)].map((id, n, d, rs, c, da, pa) =>
         DeletedVaultDto(id, n, d, c, da, pa) -> rs

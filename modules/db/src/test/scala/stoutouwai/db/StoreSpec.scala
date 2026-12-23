@@ -216,7 +216,7 @@ class StoreSpec extends DbSuite {
       fresh <- store.undeleteSecret(v.id, nw, "t", 7)
       _ <- store.deleteVault(v.id)
       _ <- sql"update vault set deleted_at = now() - interval '8 days' where id = ${v.id}".update.run.transact(xa)
-      vaults <- store.deletedVaults(u.id, isAdmin = false, 7)
+      vaults <- store.deletedVaults(u.id, 7)
       vaultExpired <- store.undeleteVault(v.id, 7)
     } yield {
       assertEquals(listed.map(_.path), List("NEW"))
