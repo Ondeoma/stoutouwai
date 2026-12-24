@@ -86,7 +86,7 @@ def save(s: State, p: Props): Unit = {
           <tr v-for="r in sorted(props)" :key="key(r)">
             <td><Avatar v-if="r.user.isDefined" :user="r.user.map(Fmt.person)" :size="22" /> {{ label(r) }} <span v-if="isMe(r)" class="badge">あなた</span><span v-if="r.user.exists(_.bot)" class="badge" title="サーバー・スクリプト用の利用者">サービス</span></td>
             <td class="nowrap">
-              <select v-if="props.canEdit" @change="setRole(props, r, Dom.value(event))" :title="roleHelp(r.role)" :aria-label='s"${label(r)} の役割"'><option v-for="o in roles" :value="o._1" :selected="o._1 == r.role">{{ o._2 }}</option></select>
+              <select v-if="props.canEdit" @change="setRole(props, r, event.value)" :title="roleHelp(r.role)" :aria-label='s"${label(r)} の役割"'><option v-for="o in roles" :value="o._1" :selected="o._1 == r.role">{{ o._2 }}</option></select>
               <span v-else class="badge" :title="roleHelp(r.role)">{{ VaultRole.label(r.role) }}</span>
             </td>
             <td v-if="props.canEdit" class="actions"><button class="small" @click="removeRow(props, r)" :aria-label='s"${label(r)} を外す"'>外す</button></td>

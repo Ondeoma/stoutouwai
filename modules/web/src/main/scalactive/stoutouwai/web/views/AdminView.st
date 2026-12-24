@@ -1,4 +1,5 @@
 <script lang="scala">
+import io.github.ondeoma.scalactive.st.EventValues.*
 import stoutouwai.web.*
 import io.circe.syntax.*
 import stoutouwai.shared.*
@@ -27,7 +28,7 @@ def setUser(s: State, u: UserDto, admin: Option[Boolean], disabled: Option[Boole
 
 /** 無効にするときは確かめる（確かめている間・やめたときは、チェックを入れない）. */
 def setDisabled(s: State, u: UserDto, e: org.scalajs.dom.Event): Unit =
-  if (!Dom.checked(e)) setUser(s, u, None, Some(false))
+  if (!e.checked) setUser(s, u, None, Some(false))
   else {
     e.preventDefault()
     Dialog.confirm(s"${u.name} を無効にしますか？（ログインしている画面からもログアウトされ、APIキーも使えなくなります）", "無効にする")(
@@ -72,7 +73,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
               <td class="small">{{ u.email.getOrElse("") }}</td>
               <td class="small">{{ u.groups.mkString(", ") }}</td>
               <td class="small nowrap">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>
-              <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" :aria-label='s"${u.name} を管理者にする"' @change="setUser(s, u, Some(Dom.checked(event)), None)"></td>
+              <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" :aria-label='s"${u.name} を管理者にする"' @change="setUser(s, u, Some(event.checked), None)"></td>
               <td><input type="checkbox" :checked="u.disabled" :disabled="me(u)" :aria-label='s"${u.name} を無効にする"' @click="setDisabled(s, u, event)"></td>
             </tr>
           </tbody>
@@ -92,16 +93,16 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
       <section v-for="u in services(s)" :key="u.id" class="panel sa">
         <div class="row">
           <h3 class="grow">{{ u.name }} <span v-if="u.disabled" class="badge danger">無効</span><span v-if="u.isAdmin" class="badge warn">管理者</span></h3>
-          <label class="small"><input type="checkbox" :checked="u.isAdmin" @change="setUser(s, u, Some(Dom.checked(event)), None)"> 管理者</label>
+          <label class="small"><input type="checkbox" :checked="u.isAdmin" @change="setUser(s, u, Some(event.checked), None)"> 管理者</label>
           <label class="small"><input type="checkbox" :checked="u.disabled" @click="setDisabled(s, u, event)"> 無効</label>
         </div>
-        <ApiKeys :base='s"/api/admin/users/${u.id}/api-keys"' :owner="u.name" placeholder="用途（例: 本番サーバーの配置）" />
+        <ApiKeys :base='s"/api/admin/users/${u.id}/api-keys"' :owner="u.name" placeholder="用途（例: 本番サーバーの配置）" :scopes="KeyScopes.all" :samples="KeyScopes.samples" />
       </section>
     </div>
     <AdminVaults v-if='isTab(s, "vaults")' />
     <div v-if='isTab(s, "audit")'>
       <div class="row"><p class="muted small grow">すべての金庫とログイン・ユーザーの変更の記録です（新しい順に 200 件まで）。値そのものは残しません。</p><button class="small" @click="loadAudit(s)">読み直す</button></div>
-      <AuditTable :rows="s.audit.v" :loaded="s.auditLoaded.v" />
+      <AuditTable :rows="Audit.rows(s.audit.v)" :kinds="Audit.kinds" :loaded="s.auditLoaded.v" />
     </div>
   </div>
 </template>

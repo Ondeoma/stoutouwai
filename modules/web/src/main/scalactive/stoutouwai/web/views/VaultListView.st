@@ -92,7 +92,7 @@ def roleClass(r: String): String = if (r == VaultRole.Admin) "badge ok" else "ba
         <option value="">すべての役割</option>
         <option v-for="r in VaultRole.all.reverse" :value="r">{{ VaultRole.label(r) }}</option>
       </select>
-      <select @change="setSort(s, Dom.value(event))" aria-label="並べ方">
+      <select @change="setSort(s, event.value)" aria-label="並べ方">
         <option v-for="o in sorts" :value="o._1" :selected="s.sort.v == o._1">{{ o._2 }}</option>
       </select>
     </div>
@@ -138,7 +138,7 @@ def roleClass(r: String): String = if (r == VaultRole.Admin) "badge ok" else "ba
       <form @submit.prevent="create(s)">
         <h2>金庫を作る</h2>
         <label class="field"><span>名前（英小文字・数字・ハイフン。API の URL に使い、あとから変えられません）</span>
-          <input type="text" :value="s.name.v" @input="s.name := normalize(Dom.value(event))" placeholder="例: skea・infra" maxlength="63" v-focus required class="mono" autocomplete="off" spellcheck="false">
+          <input type="text" :value="s.name.v" @input="s.name := normalize(event.value)" placeholder="例: skea・infra" maxlength="63" v-focus required class="mono" autocomplete="off" spellcheck="false">
         </label>
         <p v-if="!nameOk(s).v" class="error small">英小文字・数字・ハイフンで、先頭と末尾は英小文字か数字にしてください</p>
         <p v-if="nameTaken(s)" class="error small">この名前の金庫はすでにあります</p>

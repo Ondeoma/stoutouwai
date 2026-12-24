@@ -229,7 +229,7 @@ def deleteVault(s: State, props: Props): Unit =
     <section v-if="isAdmin(s)" id="audit" class="panel">
       <div class="row"><h2 class="grow">監査ログ</h2><button class="small" @click="loadAudit(s, props)">読み直す</button></div>
       <p class="muted small">値を見た・取り出した・変えた記録です（値そのものは残しません）。新しい順に 200 件まで。</p>
-      <AuditTable :rows="s.audit.v" :loaded="s.auditLoaded.v" />
+      <AuditTable :rows="Audit.rows(s.audit.v)" :kinds="Audit.kinds" :loaded="s.auditLoaded.v" />
     </section>
 
     <section v-if="isAdmin(s)" id="rotate" class="panel">
