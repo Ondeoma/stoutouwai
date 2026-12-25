@@ -79,6 +79,6 @@ def devMode = Store.config.mapC(_.exists(_.devLogin))
 .menu { position: absolute; right: 0; top: 2.4rem; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow);
   min-width: 230px; padding: .3rem; display: flex; flex-direction: column; z-index: 200; }
 .menu-bg { position: fixed; inset: 0; z-index: 199; }
-.dev-banner { background: var(--warn); color: #fff; padding: .35rem 1rem; font-size: .85rem; text-align: center; }
+.dev-banner { background: var(--warn); color: var(--on-accent); padding: .35rem 1rem; font-size: .85rem; text-align: center; }
 @media (max-width: 720px) { .top { padding: 0 .6rem; gap: .4rem; } }
 </style>
