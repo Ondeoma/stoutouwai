@@ -788,4 +788,9 @@ class ApiSpec extends DbSuite {
     )
     assertEquals(sbirds.http.OidcLoginFlow.withMaxAge(Nil), Nil)
   }
+
+  withDb("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") { xa =>
+    val users = new UserStore(xa)
+    newUser(users, "名前を変える人").flatMap(u => sbirds.testkit.IdpUpdatedCheck(xa, new IdpUserEvents(users), u.sub))
+  }
 }

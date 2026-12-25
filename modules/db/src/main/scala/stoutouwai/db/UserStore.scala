@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import sbirds.auth.IdpProfile
 import stoutouwai.core.*
 import stoutouwai.shared.*
 
@@ -91,6 +92,9 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa)
 
   /** IdP で止めた印だけを外す（管理者の disabled は変えない）. */
   def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
+
+  /** IdP で値が変わった: 名前・メールアドレス・アイコンの URL を合わせる（無い値は今のまま. 知らない sub は何もしない）. */
+  def updateFromIdp(sub: String, p: IdpProfile): IO[Unit] = tx(idp.update(sub, p)).void
 
   /** IdP（sruru）の利用者の sub の一覧（照らし合わせ用. 止めた人も含める. サービスアカウント・開発用のログインの人は除く）. */
   def idpSubs: IO[List[String]] = tx(idp.subs())
